@@ -336,3 +336,19 @@ legend{font-weight:800;padding:0 6px;font-size:16px}
 svg.i.inl{width:20px;height:20px;vertical-align:-4px;color:var(--blue)}
 .card.hl{border:2px solid var(--green)}
 .empty .btn svg.i{width:20px;height:20px;opacity:1}
+
+/* English (LTR) */
+#langBtn b{font-size:13px;font-weight:800;letter-spacing:.3px}
+[dir=ltr] #drawer{right:auto;left:0;transform:translateX(-105%)}
+[dir=ltr] #drawer.open{transform:none}
+[dir=ltr] th,[dir=ltr] td{text-align:left}
+[dir=ltr] .fab{left:auto;right:16px}
+[dir=ltr] .leaflet-popup-content{direction:ltr;text-align:left}
+[dir=ltr] .ph button{left:auto;right:4px}
+[dir=ltr] [dir=ltr][style*="text-align:right"]{text-align:left!important}
+@media (min-width:1100px){
+  [dir=ltr] #drawer{transform:none}
+  [dir=ltr] .fab{right:24px;left:auto}
+  [dir=ltr] main,[dir=ltr] main.full{margin-right:auto;margin-left:260px}
+  [dir=ltr] #modal{padding-right:0;padding-left:260px}
+}

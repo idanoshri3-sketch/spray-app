@@ -8,8 +8,8 @@ const pad = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => ymd(new Date());
 const parseD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-const fmtD = s => s ? parseD(s).toLocaleDateString('he-IL', {day:'numeric', month:'numeric', year:'2-digit'}) : '';
-const fmtN = (n, d = 1) => (Math.round(n * 10 ** d) / 10 ** d).toLocaleString('he-IL');
+const fmtD = s => s ? parseD(s).toLocaleDateString(I18N.loc, {day:'numeric', month:'numeric', year:'2-digit'}) : '';
+const fmtN = (n, d = 1) => (Math.round(n * 10 ** d) / 10 ** d).toLocaleString(I18N.loc);
 const nowHM = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const weekStart = (d = new Date()) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - x.getDay()); return x; }; // Sunday
 const hmToMin = s => { if (!s) return null; const [h, m] = s.split(':').map(Number); return h * 60 + m; };
@@ -279,6 +279,8 @@ function menu(open) {
 $('#menuBtn').onclick = () => menu(true);
 const setTheme = t => { document.documentElement.dataset.theme = t; try { localStorage.setItem('agri.theme', t); } catch {} $('#themeBtn').innerHTML = ic(t === 'dark' ? 'sun' : 'moon'); $('meta[name=theme-color]').content = t === 'dark' ? '#000000' : '#15803d'; };
 setTheme((() => { try { return localStorage.getItem('agri.theme'); } catch {} })() || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+$('#langBtn b').textContent = I18N.lang === 'en' ? 'עב' : 'EN';
+$('#langBtn').onclick = () => I18N.set(I18N.lang === 'en' ? 'he' : 'en');
 $('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 $('#scrim').onclick = () => menu(false);
 $('#drawer').addEventListener('click', e => { if (e.target.closest('a')) menu(false); });
@@ -311,7 +313,7 @@ function badges() {
     if (k === 'check') { b.textContent = ''; b.classList.toggle('dot', !!me() && !doneCheck(me())); return; }
     b.textContent = n[k] || ''; });
   document.querySelector('.inst-link').hidden = Inst.standalone();
-  $('#whoami').textContent = me() ? 'מחובר כ' + me() : 'פרדסים · רחפנים';
+  $('#whoami').textContent = me() ? (I18N.lang === 'en' ? 'Signed in as ' : 'מחובר כ') + me() : 'פרדסים · רחפנים';
 }
 const fab = (label, fn) => { const b = document.createElement('button'); b.className = 'fab'; b.type = 'button'; b.innerHTML = ic('plus') + esc(label); b.onclick = fn; document.body.append(b); };
 
@@ -329,7 +331,7 @@ function listView(v, kind, cardFn, opts = {}) {
   v.innerHTML = `<div class="head"><h2>${opts.title || S.title}</h2>${opts.extraHead || ''}<button class="btn pri hide-m" data-add>${ic('plus')}${S.one}</button></div>
     <input type="search" placeholder="חיפוש…" value="${esc(q)}" data-q style="margin-bottom:10px">
     ${tabs.length ? `<div class="filters">${tabs.map(t => `<button data-f="${esc(t)}" class="${t === cur ? 'on' : ''}">${esc(t)}</button>`).join('')}</div>` : ''}
-    ${items.length ? `<div class="grid">${items.map(i => `<div class="card click lc" data-id="${esc(i.id)}">${cardFn(i)}</div>`).join('')}</div>` : `<div class="empty">${ic(opts.icon || 'tasks')}<b>${q || cur !== 'הכל' && cur !== 'פעילות' ? 'לא נמצאו תוצאות' : opts.emptyText || 'אין עדיין ' + S.title}</b><button class="btn pri" data-add>${ic('plus')}${opts.addLabel || S.one + ' חדש/ה'}</button></div>`}
+    ${items.length ? `<div class="grid">${items.map(i => `<div class="card click lc" data-id="${esc(i.id)}">${cardFn(i)}</div>`).join('')}</div>` : `<div class="empty">${ic(opts.icon || 'tasks')}<b>${q || cur !== 'הכל' && cur !== 'פעילות' ? 'לא נמצאו תוצאות' : opts.emptyText || 'אין עדיין ' + S.title}</b><button class="btn pri" data-add>${ic('plus')}${opts.addLabel || (I18N.lang === 'en' ? 'New ' + S.one : S.one + ' חדש/ה')}</button></div>`}
     ${opts.after || ''}`;
   v.onclick = e => {
     const t = e.target;
@@ -437,14 +439,14 @@ VIEWS.calendar = v => {
   const dayItems = s => [...sp.filter(x => x.date === s).map(x => ({k: 'sprays', r: x, s: (x.time ? x.time + ' ' : '') + sprayTitle(x), sp: 1})), ...ev.filter(e => e.date === s).sort((a, b) => (a.time || '').localeCompare(b.time || '')).map(e => ({k: 'events', r: e, s: (e.time ? e.time + ' ' : '') + e.title})),
                          ...tk.filter(t => t.due === s).map(t => ({k: 'tasks', r: t, s: t.title, t: 1}))];
   v.innerHTML = `
-    <div class="head"><button class="btn" data-nav="1" aria-label="חודש הבא">›</button>
-      <h2 style="text-align:center">${base.toLocaleDateString('he-IL', {month: 'long', year: 'numeric'})}</h2>
-      <button class="btn" data-nav="-1" aria-label="חודש קודם">‹</button>
+    <div class="head">${I18N.lang === 'en' ? '<button class="btn" data-nav="-1" aria-label="חודש קודם">‹</button>' : '<button class="btn" data-nav="1" aria-label="חודש הבא">›</button>'}
+      <h2 style="text-align:center">${base.toLocaleDateString(I18N.loc, {month: 'long', year: 'numeric'})}</h2>
+      ${I18N.lang === 'en' ? '<button class="btn" data-nav="1" aria-label="חודש הבא">›</button>' : '<button class="btn" data-nav="-1" aria-label="חודש קודם">‹</button>'}
       <button class="btn" data-nav="0">היום</button><button class="btn hide-m" data-add>${ic('plus')}אירוע</button><button class="btn pri hide-m" data-spray>${ic('plus')}יום ריסוס</button></div>
-    <div class="cal">${['א','ב','ג','ד','ה','ו','ש'].map(d => `<div class="dow">${d}</div>`).join('')}
+    <div class="cal">${(I18N.lang === 'en' ? ['S','M','T','W','T','F','S'] : ['א','ב','ג','ד','ה','ו','ש']).map(d => `<div class="dow">${d}</div>`).join('')}
       ${days.map(d => { const s = ymd(d), it = dayItems(s); return `<div class="d ${d.getMonth() !== base.getMonth() ? 'out' : ''} ${s === today() ? 'today' : ''} ${s === sel ? 'sel' : ''}" data-day="${s}"><div class="n">${d.getDate()}</div>${it.slice(0, 3).map(x => `<div class="ev ${x.t ? 't' : x.sp ? 's' : ''}">${esc(x.s)}</div>`).join('')}${it.length > 3 ? `<div class="muted" style="font-size:11px">+${it.length - 3}</div>` : ''}</div>`; }).join('')}
     </div>
-    <div class="card" style="margin-top:14px"><div class="row"><h3 class="sp" style="margin:0">${esc(fmtRel(sel))} · ${parseD(sel).toLocaleDateString('he-IL', {day: 'numeric', month: 'long'})}</h3><button class="btn sm" data-addday>${ic('plus')}אירוע</button><button class="btn sm pri" data-spray>${ic('plus')}יום ריסוס</button></div>
+    <div class="card" style="margin-top:14px"><div class="row"><h3 class="sp" style="margin:0">${esc(fmtRel(sel))} · ${parseD(sel).toLocaleDateString(I18N.loc, {day: 'numeric', month: 'long'})}</h3><button class="btn sm" data-addday>${ic('plus')}אירוע</button><button class="btn sm pri" data-spray>${ic('plus')}יום ריסוס</button></div>
       <ul class="plain">${dayItems(sel).map(x => `<li data-k="${x.k}" data-id="${esc(x.r.id)}" style="cursor:pointer">${x.t ? chip('משימה', 's-wait') : x.sp ? chip(x.r.status, {'מתוכנן':'s-info','בוצע':'s-done'}[x.r.status]) : `<span class="chip s-ok">${esc(x.r.type || 'אירוע')}</span>`}<span class="sp">${esc(x.s)}</span></li>`).join('') || '<li class="muted">אין אירועים ביום הזה</li>'}</ul></div>`;
   fab('יום ריסוס', () => openSpray({date: sel}));
   v.onclick = e => {
@@ -1077,7 +1079,7 @@ VIEWS.check = v => {
   const all = items.every((_, i) => tk[i]);
   const todays = DB.list('checks').filter(c => c.date === today());
   v.innerHTML = `
-    <div class="hero"><div style="font-size:15px">${new Date().toLocaleDateString('he-IL', {weekday: 'long', day: 'numeric', month: 'long'})}</div>
+    <div class="hero"><div style="font-size:15px">${new Date().toLocaleDateString(I18N.loc, {weekday: 'long', day: 'numeric', month: 'long'})}</div>
       <div style="font-size:28px;font-weight:800;line-height:1.1">${done ? `✓ ${esc(who)} מוכן ליציאה` : 'בדיקה לפני יציאה ליום עבודה'}</div>
       ${done ? `<div>הבדיקה הושלמה ב-${esc(done.at)}</div>` : `<div class="bar"><i style="width:${items.length ? Object.values(tk).filter(Boolean).length / items.length * 100 : 0}%"></i></div>`}</div>
     <div class="card" style="margin-bottom:12px"><div class="lbl" style="margin-bottom:8px">מי אני (במכשיר הזה)</div>
@@ -1173,11 +1175,11 @@ VIEWS.home = v => {
     ...openFaults().map(f => ({c: 'r', i: 'wrench', t: `תקלה: ${f.item || f.type}${f.pairItem ? ' + ' + f.pairItem : ''}`, s: f.desc, h: '#faults'})),
     ...lowMat.map(m => ({c: 'o', i: 'flask', t: `מלאי נמוך: ${m.name}`, s: `נשארו ${fmtN(remaining(m))} ${m.unit}`, h: '#materials'})),
     ...late.map(t => ({c: 'r', i: 'tasks', t: t.title, s: t.due && t.due < td ? 'באיחור מ' + fmtRel(t.due) : 'דחופה', h: '#tasks'})),
-    ...svc.map(e => ({c: 'o', i: 'box', t: `טיפול ל${e.name}`, s: fmtRel(e.nextService), h: '#equipment'})),
+    ...svc.map(e => ({c: 'o', i: 'box', t: (I18N.lang === 'en' ? 'Service: ' : 'טיפול ל') + e.name, s: fmtRel(e.nextService), h: '#equipment'})),
     ...DB.list('requests').filter(r => r.status === 'חדשה').map(r => ({c: 'b', i: 'inbox', t: `בקשה חדשה: ${r.grower}`, s: [r.place, r.dunam && r.dunam + ' ד׳', fmtRel(r.date)].filter(Boolean).join(' · '), h: '#requests'}))];
   let wxd; try { wxd = JSON.parse(localStorage.getItem('agri.wx'))?.d; } catch {}
   v.innerHTML = `
-    <div class="hello"><div class="sp"><h2>${greet}${who ? ', ' + esc(who) : ''}</h2><div class="muted">${new Date().toLocaleDateString('he-IL', {weekday: 'long', day: 'numeric', month: 'long'})}</div></div></div>
+    <div class="hello"><div class="sp"><h2>${greet}${who ? ', ' + esc(who) : ''}</h2><div class="muted">${new Date().toLocaleDateString(I18N.loc, {weekday: 'long', day: 'numeric', month: 'long'})}</div></div></div>
     ${installBanner()}
     <div id="wxBox" class="wxwrap">${wxHtml(wxd)}</div>
     ${needCk ? `<a class="banner" href="#check" style="margin-top:12px">${ic('clip')}<div style="flex:1">בדיקה לפני יציאה<small>${who ? `${ticked} מתוך ${ck.length} סומנו` : 'בחרו מי אתם והתחילו'}</small><div class="bar"><i style="width:${ticked / ck.length * 100}%"></i></div></div>${ic('chev')}</a>` : ''}
