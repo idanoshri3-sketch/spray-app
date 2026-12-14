@@ -373,3 +373,20 @@ svg.i.inl{width:20px;height:20px;vertical-align:-4px;color:var(--blue)}
 .lq{width:110px!important;flex:none}
 .remd{display:grid;grid-template-columns:1fr auto auto auto;gap:6px;align-items:center}
 @media (max-width:640px){.remd{grid-template-columns:1fr 1fr auto}.remd .rt{grid-column:1/-1}}
+
+/* today: map first while working, airspace */
+.mapcard{padding:0;overflow:hidden;display:grid;margin-bottom:12px}
+.mapcard #miniMap{height:clamp(190px,34vh,340px);cursor:pointer;background:var(--soft)}
+.mapcard .row{padding:12px 14px}
+.airc{display:flex;gap:12px;align-items:center;margin-top:12px;text-decoration:none;color:inherit;border-inline-start:4px solid var(--red)}
+.airc .ico{flex:none}
+.tmr{display:grid;gap:6px;border-inline-start:4px solid var(--blue)}
+.tmr .i,.pushb .i{width:18px;height:18px;vertical-align:-3px}
+.pushb{display:flex;gap:12px;align-items:center;margin-top:12px}
+.pushb small{display:block;color:var(--mute)}
+.sw.air{background:repeating-linear-gradient(45deg,#d63a2f 0 3px,transparent 3px 6px);border:1.5px dashed #d63a2f}
+.airc .ico{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:#fee2e2;color:#b91c1c}
+:root[data-theme=dark] .airc .ico{background:#3b0d0d;color:#fca5a5}
+.mapcard .row .sp{min-width:0}
+.mapcard .row b,.mapcard .row .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.mapcard .btn{padding-inline:14px}

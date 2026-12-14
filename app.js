@@ -298,6 +298,7 @@ function render(nav) {
   badges();
   const v = $('#view'); v.className = r === 'map' ? 'full' : '';
   if (r !== 'map' && UI.map) { UI.map.remove(); UI.map = null; }
+  if (UI.mini) { UI.mini.remove(); UI.mini = null; }
   VIEWS[r](v);
   if (nav) scrollTo(0, 0);
 }
@@ -308,6 +309,7 @@ function badges() {
     requests: DB.list('requests').filter(x => x.status === 'חדשה').length,
     tasks: DB.list('tasks').filter(t => !['הושלמה','בוטלה'].includes(t.status) && t.due && t.due < today()).length,
     closes: dueReminders().length,
+    airspace: airOn().length,
     materials: DB.list('materials').filter(m => { const r = remaining(m); return r != null && m.minStock !== '' && m.minStock != null && r < +m.minStock; }).length,
   };
   document.querySelectorAll('.bdg[data-b]').forEach(b => { const k = b.dataset.b;
@@ -613,6 +615,7 @@ const MapV = {
       if (MapV.first) { m.setView(e.latlng, Math.max(m.getZoom(), 16)); MapV.first = false; }
     });
     m.on('locationerror', () => { toast('אין הרשאת מיקום'); MapV.follow = false; $('#locBtn')?.classList.remove('on'); });
+    this.airFg = L.featureGroup().addTo(m);
     this.fg = L.featureGroup().addTo(m);
     this.fitted = null;
     this.refresh();
@@ -644,9 +647,13 @@ const MapV = {
         mk.on('click', e => this.tap(f, e.latlng)); this.fg.addLayer(mk);
       }
     }
+    this.airFg.clearLayers();
+    for (const a of DB.list('airspace').filter(a => a.geo && ((a.to || a.from) >= today() && a.from <= nextDay(today()) || a.id === UI.mapAir)))
+      this.airFg.addLayer(L.geoJSON(a.geo, {style: AIR_STYLE}).bindTooltip(`⚠ ${esc(a.title)} · ${fmtD(a.from)} · ${esc(airTxt(a))}`, {sticky: true}));
     if (Lr && this.fitted !== Lr.id && this.fg.getLayers().length) { m.fitBounds(this.fg.getBounds(), {padding: [20, 20]}); this.fitted = Lr.id; }
+    if (UI.mapFocus?.length) { const b = L.geoJSON({type: 'GeometryCollection', geometries: UI.mapFocus}).getBounds(); UI.mapFocus = null; if (b.isValid()) { m.fitBounds(b, {padding: [30, 30], maxZoom: 17}); this.fitted = Lr?.id; } }
 
-    $('#legend').innerHTML = cb === 'status' ? Object.entries(STATUS_COLOR).map(([k, c]) => `<span><i class="sw" style="background:${c}"></i>${k}</span>`).join('') : 'צבע לפי קבוצה';
+    $('#legend').innerHTML = (cb === 'status' ? Object.entries(STATUS_COLOR).map(([k, c]) => `<span><i class="sw" style="background:${c}"></i>${k}</span>`).join('') : 'צבע לפי קבוצה') + (this.airFg.getLayers().length ? '<span><i class="sw air"></i>סגירה אווירית</span>' : '');
 
     const layers = DB.list('layers').sort((a, b) => b.created_at.localeCompare(a.created_at));
     const tot = fs.reduce((s, f) => s + f.area, 0), done = fs.filter(f => f.status === 'בוצע').reduce((s, f) => s + f.area, 0);
@@ -1107,7 +1114,7 @@ VIEWS.check = v => {
   };
   v.onclick = e => {
     if (remClick(e)) return;
-    const mb = e.target.closest('[data-me]'); if (mb) { localStorage.setItem('agri.me', mb.dataset.me); vib(); render(); return; }
+    const mb = e.target.closest('[data-me]'); if (mb) { localStorage.setItem('agri.me', mb.dataset.me); Push.refresh(); vib(); render(); return; }
     const b = e.target.closest('.ck'); if (b) { vib(); tk[b.dataset.i] = !tk[b.dataset.i]; render(); return; }
     if (e.target.closest('#goBtn')) {
       DB.put('checks', {date: today(), worker: who, at: nowHM(), items: items.map((t, i) => ({t, ok: !!tk[i]}))}, true);
@@ -1355,6 +1362,110 @@ VIEWS.closes = v => {
   };
 };
 
+/* ================= airspace closures (סגירות אוויריות) ================= */
+ROUTES.airspace = 'סגירות אוויריות';
+SCHEMAS.airspace = { one: 'סגירה אווירית', title: 'סגירות אוויריות',
+  fields: [
+    {k:'title', l:'אזור / שם', t:'text', req:1},
+    {k:'from', l:'מתאריך', t:'date', d: today, req:1},
+    {k:'to', l:'עד תאריך', t:'date'},
+    {k:'start', l:'משעה', t:'time'},
+    {k:'end', l:'עד שעה', t:'time'},
+    {k:'alt', l:'גובה / הגבלה', t:'text'},
+    {k:'notes', l:'הערות', t:'textarea'}
+  ] };
+const airOn = (d = today()) => DB.list('airspace').filter(a => a.from && a.from <= d && (a.to || a.from) >= d);
+const airTxt = a => [a.start || a.end ? `${a.start || ''}–${a.end || ''}` : 'כל היום', a.alt].filter(Boolean).join(' · ');
+const airRank = a => (a.to || a.from) < today() ? 2 : a.from <= today() ? 0 : 1;
+const AIR_STYLE = {color: '#d63a2f', weight: 2, dashArray: '6 5', fillColor: '#d63a2f', fillOpacity: .12};
+VIEWS.airspace = v => listView(v, 'airspace', a => `
+  <div class="top">${airRank(a) === 0 ? chip('פעילה היום', 's-bad') : airRank(a) === 1 ? chip('עתידית', 's-info') : chip('הסתיימה', '')}<span class="when">${fmtD(a.from)}${a.to && a.to !== a.from ? ' – ' + fmtD(a.to) : ''}</span></div>
+  <h3>${esc(a.title)}</h3><div class="muted">${esc(airTxt(a))}</div>${a.notes ? `<div class="clip">${esc(a.notes)}</div>` : ''}
+  <div class="acts"><button class="btn sm" data-act="kml">${a.geo ? 'החלפת שטח (KML)' : '+ שטח מקובץ KML'}</button>${a.geo ? `<button class="btn sm" data-act="map">${ic('map')}במפה</button>` : ''}</div>`,
+  {icon: 'alert', emptyText: 'אין סגירות אוויריות', sort: (a, b) => airRank(a) - airRank(b) || (airRank(a) === 2 ? b.from.localeCompare(a.from) : a.from.localeCompare(b.from)),
+   act: (act, id) => {
+     const a = DB.get('airspace', id);
+     if (act === 'map') { UI.mapFocus = [a.geo]; UI.mapAir = id; location.hash = 'map'; }
+     if (act === 'kml') {
+       const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.kml,.kmz';
+       inp.onchange = async () => { try { const {gj} = await readKml(inp.files[0]); const g = gj.features.filter(f => f.geometry).map(f => f.geometry);
+         if (!g.length) return toast('לא נמצאו שטחים בקובץ'); DB.put('airspace', {...a, geo: g.length === 1 ? g[0] : {type: 'GeometryCollection', geometries: g}}); toast('השטח נשמר'); } catch (e) { toast('קובץ לא תקין'); } };
+       inp.click();
+     }
+   }});
+
+/* ================= push notifications ================= */
+const Push = {
+  can: () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!window.APP_CONFIG?.vapidPublicKey && !!Sync.cfg().url,
+  on: () => { try { return localStorage.getItem('agri.push') === 'on'; } catch { return false; } },
+  id: ep => 'p' + Math.abs([...ep].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)).toString(36) + ep.length.toString(36),
+  key: s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)); return Uint8Array.from(b, c => c.charCodeAt(0)); },
+  async enable() {
+    if (!me()) { toast('קודם בוחרים מי אתם'); location.hash = 'check'; return; }
+    if (Inst.ios() && !Inst.standalone()) { toast('באייפון התראות עובדות רק אחרי התקנה למסך הבית'); location.hash = 'install'; return; }
+    try {
+      if (await Notification.requestPermission() !== 'granted') return toast('ההתראות חסומות. אפשר לאשר אותן בהגדרות הטלפון');
+      const r = await navigator.serviceWorker.ready;
+      const s = await r.pushManager.getSubscription() || await r.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: this.key(window.APP_CONFIG.vapidPublicKey)});
+      this.save(s); localStorage.setItem('agri.push', 'on'); vib(); toast('התראות הופעלו'); render();
+    } catch (e) { console.error(e); toast('לא הצלחנו להפעיל התראות'); }
+  },
+  save(s) { const j = s.toJSON(); DB.put('push', {id: this.id(j.endpoint), worker: me(), sub: j, lang: I18N.lang, device: navigator.userAgent.slice(0, 90)}, true); },
+  async refresh() { // keep the server record in step with who uses this phone and its language
+    if (!this.on() || !('serviceWorker' in navigator)) return;
+    try { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+      if (!s) { localStorage.removeItem('agri.push'); return; }
+      const rec = DB.get('push', this.id(s.endpoint)); if (!rec || rec.deleted || rec.worker !== me() || rec.lang !== I18N.lang) this.save(s); } catch {}
+  },
+  async disable() {
+    try { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+      if (s) { const id = this.id(s.endpoint); await s.unsubscribe(); if (DB.get('push', id)) DB.del('push', id); } } catch {}
+    localStorage.removeItem('agri.push'); toast('התראות כובו'); render();
+  },
+  async call(body) {
+    const {url, key} = Sync.cfg();
+    const r = await fetch(url + '/functions/v1/notify', {method: 'POST', headers: {'Content-Type': 'application/json', apikey: key}, body: JSON.stringify(body)});
+    if (!r.ok) throw new Error('HTTP ' + r.status); return r.json();
+  },
+  report(r) {
+    const parts = [`נשלח ל-${new Set(r.sent).size} עובדים`];
+    if (r.noDevice?.length) parts.push(`בלי מכשיר רשום: ${r.noDevice.join(', ')}`);
+    toast(parts.join(' · '));
+  }
+};
+const pushCard = () => {
+  const hour = +(DB.get('config', 'push')?.hour ?? 19), devs = DB.list('push');
+  return `<div class="card" id="pushCard" style="margin-bottom:16px"><h3>${ic('bell')} התראות לטלפון</h3>
+    <p class="muted" style="margin-top:0">ערב לפני יום עבודה, כל מטיס מקבל התראה עם השטחים, השעה, הרחפנים והסגירות האוויריות. אם יום העבודה משתנה אחרי השליחה, נשלח עדכון.</p>
+    ${!Push.can() ? `<div class="donebar warn">${Inst.ios() && !Inst.standalone() ? 'באייפון התראות עובדות רק אחרי התקנה למסך הבית' : 'המכשיר או הדפדפן לא תומכים בהתראות'}</div>`
+      : `<div class="row"><b class="sp">${Push.on() ? `✓ פעיל במכשיר הזה${me() ? ' · ' + esc(me()) : ''}` : 'כבוי במכשיר הזה'}</b>
+        ${Push.on() ? '<button type="button" class="btn sm" data-pushtest>שליחת בדיקה</button><button type="button" class="btn sm" data-pushoff>כיבוי</button>' : '<button type="button" class="btn pri sm" data-push>הפעלה</button>'}</div>`}
+    <div class="row" style="margin-top:12px"><label class="muted">שעת שליחה (לכולם)<select id="pushHour" style="width:auto;margin-inline-start:8px">${[15, 16, 17, 18, 19, 20, 21, 22].map(h => `<option value="${h}" ${h === hour ? 'selected' : ''}>${h}:00</option>`).join('')}</select></label>
+      <span class="sp"></span><button type="button" class="btn sm" data-pushnow>שליחה עכשיו לצוות של מחר</button></div>
+    <div class="muted" style="margin-top:8px">מכשירים רשומים: ${devs.length ? esc([...new Set(devs.map(p => p.worker))].join(', ')) : 'אין'}</div></div>`;
+};
+const bindPush = el => el.addEventListener('click', async e => {
+  const t = e.target.closest('[data-push],[data-pushoff],[data-pushtest],[data-pushnow],[data-pushno]'); if (!t) return; const d = t.dataset;
+  if ('push' in d) Push.enable();
+  else if ('pushoff' in d) Push.disable();
+  else if ('pushno' in d) { localStorage.setItem('agri.pushNo', '1'); render(); }
+  else try { toast('שולח…'); Push.report(await Push.call('pushtest' in d ? {test: me()} : {now: true})); }
+    catch { toast('השרת עוד לא הוגדר לשליחת התראות'); }
+});
+{ const set = VIEWS.settings; VIEWS.settings = v => { set(v); v.insertAdjacentHTML('afterbegin', pushCard()); bindPush($('#pushCard'));
+    $('#pushHour').onchange = e => { DB.put('config', {...(DB.get('config', 'push') || {id: 'push'}), hour: +e.target.value}, true); toast('נשמר'); }; }; }
+
+/* ================= today: small map of the day's fields ================= */
+function miniMap(fs, air) {
+  const el = $('#miniMap'); if (!el) return;
+  const m = UI.mini = L.map(el, {zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false, tap: false, rotateControl: false});
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom: 19}).addTo(m);
+  const g = L.featureGroup().addTo(m);
+  for (const a of air) if (a.geo) L.geoJSON(a.geo, {style: AIR_STYLE, interactive: false}).addTo(g);
+  for (const f of fs) if (f.geo) { const c = STATUS_COLOR[f.status]; L.geoJSON(f.geo, {interactive: false, style: {color: c, weight: 2, fillColor: c, fillOpacity: f.status === 'בוצע' ? .55 : .3}, pointToLayer: (_, ll) => L.circleMarker(ll, {radius: 6, color: c})}).addTo(g); }
+  if (g.getLayers().length) m.fitBounds(g.getBounds(), {padding: [14, 14], maxZoom: 16}); else m.setView([32.18, 34.92], 11);
+}
+
 /* ================= today ================= */
 const WIND = {go: 12, warn: 18}; // km/h, sustained wind limits for drone spraying
 const windLevel = (w, g) => w == null ? 'none' : w > WIND.warn || g > WIND.warn + 10 ? 'stop' : w > WIND.go || g > WIND.go + 10 ? 'warn' : 'go';
@@ -1422,19 +1533,31 @@ VIEWS.home = v => {
     ...DB.list('requests').filter(r => r.status === 'חדשה').map(r => ({c: 'b', i: 'inbox', t: `בקשה חדשה: ${r.grower}`, s: [r.place, r.dunam && r.dunam + ' ד׳', fmtRel(r.date)].filter(Boolean).join(' · '), h: '#requests'}))];
   let wxd; try { wxd = JSON.parse(localStorage.getItem('agri.wx'))?.d; } catch {}
   const closed = closeOf(who);
+  const work = who && !closed && (onShift || doneCheck(who));
+  const myToday = todays.filter(s => !s.workers.length || s.workers.includes(who));
+  const dayFs = [...new Map(myToday.flatMap(sprayFields).map(f => [f.id, f])).values()];
+  const mapFs = dayFs.length ? dayFs : fs, air = airOn(td);
+  const mDone = mapFs.filter(f => f.status === 'בוצע'), mTot = mapFs.reduce((a, f) => a + (f.area || 0), 0), mDun = mDone.reduce((a, f) => a + (f.area || 0), 0);
+  const myTmr = who ? tomorrow.filter(s => s.workers.includes(who)) : [];
+  const pushAsk = who && !work && Push.can() && !Push.on() && localStorage.getItem('agri.pushNo') !== '1';
   const wantClose = who && !closed && !needCk && hr >= 11 && (onShift || todays.some(s => !s.workers.length || s.workers.includes(who)));
   v.innerHTML = `
     <div class="hello"><div class="sp"><h2>${greet}${who ? ', ' + esc(who) : ''}</h2><div class="muted">${new Date().toLocaleDateString(I18N.loc, {weekday: 'long', day: 'numeric', month: 'long'})}</div></div></div>
     ${installBanner()}
-    <div id="wxBox" class="wxwrap">${wxHtml(wxd)}</div>
+    ${work && (mapFs.length || L0) ? `<div class="card mapcard"><div id="miniMap" role="button" aria-label="פתיחת מפה" data-openmap></div>
+      <div class="row"><div class="sp"><b>${dayFs.length ? 'השטחים של היום' : esc(L0?.name || 'מפה שבועית')}</b><div class="muted">${mDone.length}/${mapFs.length} חלקות · ${fmtN(mDun, 0)}/${fmtN(mTot, 0)} ד׳</div></div>
+      <button class="btn" data-mark>${ic('check')}סימון</button><button class="btn pri" data-openmap>${ic('map')}מפה</button></div></div>` : ''}
     ${notesCard()}
+    ${air.length ? `<a class="card airc" href="#airspace"><span class="ico r">${ic('alert')}</span><div class="sp"><b>סגירות אוויריות היום</b>${air.map(a => `<div>${esc(a.title)} <span class="muted">· ${esc(airTxt(a))}</span></div>`).join('')}</div>${ic('chev', 'chev')}</a>` : ''}
     ${wantClose ? `<a class="banner g" href="#" data-close>${ic('note')}<div style="flex:1">סגירת יום<small>מה לא הושלם, חומרים, הודעות ותזכורות למחר</small></div>${ic('chev')}</a>` : ''}
     ${needCk ? `<a class="banner" href="#check" style="margin-top:12px">${ic('clip')}<div style="flex:1">בדיקה לפני יציאה<small>${who ? `${ticked} מתוך ${ck.length} סומנו` : 'בחרו מי אתם והתחילו'}</small><div class="bar"><i style="width:${ticked / ck.length * 100}%"></i></div></div>${ic('chev')}</a>` : ''}
     <div class="sec"><h3>העבודה של היום</h3><a href="#sprays" class="muted">כל ימי הריסוס</a></div>
     ${todays.length ? `<div class="grid">${todays.map(jobCard).join('')}</div>` : `<div class="empty">${ic('drone')}<b>אין יום ריסוס מתוכנן להיום</b><button class="btn pri" data-new>${ic('plus')}תכנון יום ריסוס</button></div>`}
     ${others.length ? `<div class="card alerts" style="margin-top:10px">${others.map(o => `<a href="#" data-k="${o.k}" data-id="${esc(o.id)}"><span class="ico b">${ic(o.i)}</span><span>${esc(o.t)}</span>${ic('chev', 'chev')}</a>`).join('')}</div>` : ''}
     ${closed ? `<a class="muted" href="#closes" style="display:block;margin-top:8px">✓ סגרת את היום ב-${esc(closed.at)}</a>` : ''}
-    ${tomorrow.length ? `<div class="muted" style="margin-top:8px">מחר: ${tomorrow.map(x => esc(sprayTitle(x))).join(' · ')}</div>` : ''}
+    ${myTmr.length ? `<div class="card tmr" style="margin-top:10px"><b>${ic('cal')} העבודה שלך מחר</b>${myTmr.map(s => `<div>${[s.time, s.grower].filter(Boolean).map(esc).join(' · ') || 'יום ריסוס'} · ${sprayFields(s).length} חלקות · ${fmtN(sprayDunam(s), 0)} ד׳${s.drones.length ? `<div class="muted">רחפנים: ${s.drones.map(esc).join(', ')}${s.remotes.length ? ' · שלטים: ' + s.remotes.map(esc).join(', ') : ''}</div>` : ''}</div>`).join('')}${airOn(tmr).length ? `<div class="muted">⚠ סגירה אווירית: ${airOn(tmr).map(a => esc(a.title)).join(', ')}</div>` : ''}</div>`
+      : tomorrow.length ? `<div class="muted" style="margin-top:8px">מחר: ${tomorrow.map(x => esc(sprayTitle(x))).join(' · ')}</div>` : ''}
+    ${pushAsk ? `<div class="card pushb">${ic('bell')}<div class="sp"><b>תזכורת ערב לפני יום עבודה</b><small>התראה לטלפון: אילו שטחים, באיזו שעה ועם אילו רחפנים</small></div><button class="btn pri sm" data-push>הפעלה</button><button class="icon" data-pushno aria-label="לא עכשיו">${ic('x')}</button></div>` : ''}
     <div class="sec"><h3>פעולות מהירות</h3></div>
     <div class="qa">
       <button data-new>${ic('drone')}יום ריסוס<small>תכנון או תיעוד</small></button>
@@ -1442,6 +1565,8 @@ VIEWS.home = v => {
       <button data-mark>${ic('check')}סימון במפה<small>✓ על שטח שרוסס</small></button>
       <button data-shift>${ic(onShift ? 'stop' : 'play')}${onShift ? 'יציאה ממשמרת' : 'כניסה למשמרת'}<small>${onShift ? 'במשמרת מ-' + esc(onShift.start) : who ? esc(who) : 'בחרו עובד'}</small></button>
     </div>
+    <div class="sec"><h3>מזג אוויר ורוח</h3></div>
+    <div id="wxBox" class="wxwrap">${wxHtml(wxd)}</div>
     <div class="sec"><h3>התקדמות השבוע</h3><a href="#map" class="muted">למפה</a></div>
     <a class="card progress" href="#map" style="text-decoration:none;color:inherit">
       ${L0 ? `<div class="muted">${esc(L0.name)}</div><div class="nums"><b>${fmtN(done, 0)}</b><span class="muted">מתוך ${fmtN(tot, 0)} דונם · ${pct}%</span></div><div class="bar"><i style="width:${pct}%"></i></div>
@@ -1453,16 +1578,19 @@ VIEWS.home = v => {
       : `<div class="row" style="padding:6px 0"><span class="ico" style="background:var(--green-l);color:var(--green-d)">${ic('check')}</span><b>הכל תקין</b></div>`}</div>`;
   v.onclick = e => {
     if (remClick(e)) return;
-    const t = e.target.closest('[data-new],[data-fault],[data-mark],[data-shift],[data-open],[data-finish],[data-k],[data-close]'); if (!t) return; const d = t.dataset;
+    const t = e.target.closest('[data-new],[data-fault],[data-mark],[data-shift],[data-open],[data-finish],[data-k],[data-close],[data-openmap]'); if (!t) return; const d = t.dataset;
     if ('close' in d) { e.preventDefault(); return openClose(closed ? {...closed} : {}); }
+    if ('openmap' in d) { UI.mapFocus = mapFs.map(f => f.geo).filter(Boolean); location.hash = 'map'; return; }
     if ('new' in d) openSpray();
     else if ('fault' in d) openFault();
-    else if ('mark' in d) { MapV.quick = true; location.hash = 'map'; }
+    else if ('mark' in d) { MapV.quick = true; if (work) UI.mapFocus = mapFs.map(f => f.geo).filter(Boolean); location.hash = 'map'; }
     else if ('shift' in d) { if (!who) location.hash = 'check'; else if (onShift && !closed) openClose(); else shiftToggle(who); }
     else if (d.open) openSpray(DB.get('sprays', d.open));
     else if (d.finish) finishSpray(DB.get('sprays', d.finish));
     else if (d.k) { e.preventDefault(); openForm(d.k, {...DB.get(d.k, d.id)}); }
   };
+  if ($('.pushb', v)) bindPush($('.pushb', v));
+  miniMap(mapFs, air);
   if (!homeWeather.busy) { homeWeather.busy = true; homeWeather().then(d => { const b = $('#wxBox'); if (b) b.innerHTML = wxHtml(d); }).catch(() => {}).finally(() => { homeWeather.busy = false; }); }
 };
 
@@ -1525,7 +1653,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 /* ================= go ================= */
 if (needCheck() && route() !== 'check') location.hash = 'check';
 render(true);
-Sync.start();
+Sync.start().then(() => Push.refresh());
 document.addEventListener('visibilitychange', () => { if (!document.hidden && needCheck() && route() !== 'check') location.hash = 'check'; });
 
 }
