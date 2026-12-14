@@ -421,8 +421,8 @@ VIEWS.hours = v => {
     else if (t.closest('[data-addh]')) openForm('hours');
     else if (t.closest('[data-addw]')) openForm('workers');
     else if (t.closest('[data-csv]')) {
-      const lines = [['תאריך','עובד','התחלה','סיום','הפסקה','שעות','דונם','הערות'], ...rows.map(h => [h.date, h.worker, h.start, h.end, h.brk, fmtN(hoursOf(h), 2), h.dunam, h.notes])];
-      download(`שעות-${from}.csv`, '﻿' + lines.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
+      const lines = [['תאריך','עובד','התחלה','סיום','הפסקה','שעות','דונם','הערות'].map(I18N.t), ...rows.map(h => [h.date, h.worker, h.start, h.end, h.brk, fmtN(hoursOf(h), 2), h.dunam, h.notes])];
+      download(`${I18N.t('שעות')}-${from}.csv`, '﻿' + lines.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
     }
     else if (t.closest('[data-h]')) openForm('hours', {...DB.get('hours', t.closest('[data-h]').dataset.h)});
     else if (t.closest('[data-w]')) openForm('workers', {...DB.get('workers', t.closest('[data-w]').dataset.w)});
@@ -492,7 +492,7 @@ alter publication supabase_realtime add table items;`;
     <div class="card"><p style="margin:0">אייפון: Safari ← שיתוף ← "הוסף למסך הבית". אנדרואיד: Chrome ← ⋮ ← "התקן אפליקציה". האפליקציה תיפתח במסך מלא ותעבוד גם בלי קליטה.</p></div>`;
   $('#sbSave').onclick = () => { localStorage.setItem('agri.cfg', JSON.stringify({url: $('#sbUrl').value.trim(), key: $('#sbKey').value.trim()})); Sync.start().then(() => { toast(Sync.sb ? 'מחובר' : 'לא הצליח להתחבר'); render(); }); };
   $('#sbOff').onclick = () => { localStorage.removeItem('agri.cfg'); location.reload(); };
-  $('#bkOut').onclick = () => download(`גיבוי-${today()}.json`, JSON.stringify(DB.data), 'application/json');
+  $('#bkOut').onclick = () => download(`${I18N.t('גיבוי')}-${today()}.json`, JSON.stringify(DB.data), 'application/json');
   $('#bkIn').onchange = async e => {
     try { const d = JSON.parse(await e.target.files[0].text()); for (const k in d) for (const id in d[k]) if (DB.merge(k, d[k][id])) Sync.push(k, d[k][id]); DB.save(); toast('הגיבוי נטען'); render(); }
     catch { toast('קובץ לא תקין'); }
@@ -552,7 +552,7 @@ function toKml(name, fields) {
     : g.type === 'GeometryCollection' ? `<MultiGeometry>${g.geometries.map(geom).join('')}</MultiGeometry>` : '';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${esc(name)}</name>
-${fields.map(f => `<Placemark><name>${esc(f.name)}</name><description>${esc(`${fmtN(f.area)} דונם · ${f.status}${f.notes ? ' · ' + f.notes : ''}`)}</description><ExtendedData><Data name="dunam"><value>${fmtN(f.area, 2)}</value></Data><Data name="status"><value>${esc(f.status)}</value></Data></ExtendedData>${geom(f.geo)}</Placemark>`).join('\n')}
+${fields.map(f => `<Placemark><name>${esc(f.name)}</name><description>${esc(`${fmtN(f.area)} ${I18N.lang === 'en' ? 'dunam' : 'דונם'} · ${I18N.t(f.status)}${f.notes ? ' · ' + f.notes : ''}`)}</description><ExtendedData><Data name="dunam"><value>${fmtN(f.area, 2)}</value></Data><Data name="status"><value>${esc(I18N.t(f.status))}</value></Data></ExtendedData>${geom(f.geo)}</Placemark>`).join('\n')}
 </Document></kml>`;
 }
 
@@ -691,7 +691,7 @@ const MapV = {
       if (d.all) { gNames.forEach(g => +d.all ? this.hidden.delete(g) : this.hidden.add(g)); this.refresh(); }
       if (d.zoom) { this.hidden.delete(d.zoom); this.refresh(); const b = L.geoJSON({type: 'FeatureCollection', features: groups[d.zoom].map(f => ({type: 'Feature', geometry: f.geo}))}).getBounds(); if (b.isValid()) m.fitBounds(b, {padding: [30, 30]}); }
       if (d.exp) { const list = d.exp === '__all' ? fs : groups[d.exp]; const nm = d.exp === '__all' ? Lr.name : `${Lr.name} - ${d.exp}`; download(nm.replace(/[\\/:*?"<>|]/g, '_') + '.kml', toKml(nm, list), 'application/vnd.google-earth.kml+xml'); }
-      if (d.csv) { const list = groups[d.csv]; const rows = [['חלקה','דונם','סטטוס','קבוצה','מגדל','יום','הערות'], ...list.map(f => [f.name, fmtN(f.area, 2), f.status, d.csv, f.grower, f.day, f.notes]), ['סה״כ', fmtN(list.reduce((s, f) => s + f.area, 0), 2)]];
+      if (d.csv) { const list = groups[d.csv]; const rows = [['חלקה','דונם','סטטוס','קבוצה','מגדל','יום','הערות'].map(I18N.t), ...list.map(f => [f.name, fmtN(f.area, 2), I18N.t(f.status), d.csv, f.grower, f.day, f.notes]), [I18N.t('סה״כ'), fmtN(list.reduce((s, f) => s + f.area, 0), 2)]];
         download(`${Lr.name} - ${d.csv}.csv`.replace(/[\\/:*?"<>|]/g, '_'), '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv'); }
       if (d.bulk) confirmBox(`לסמן את כל "${d.bulk}" כבוצע?`, () => { const prev = groups[d.bulk].map(f => ({...f})); DB.putMany('fields', groups[d.bulk].map(f => ({...f, status: 'בוצע', doneAt: f.doneAt || today()}))); vib(); toast(`"${d.bulk}" סומן כבוצע`, () => DB.putMany('fields', prev)); });
       if ('dellayer' in d) confirmBox(`למחוק את "${Lr.name}" וכל החלקות שבה?`, () => { fs.forEach(f => { f.deleted = true; }); DB.putMany('fields', fs); DB.del('layers', Lr.id); localStorage.removeItem('agri.layer'); });
@@ -944,10 +944,10 @@ VIEWS.sprays = v => {
     if (d.m) { UI.sMode = d.m; render(); }
     else if ('add' in d) openSpray();
     else if ('csv' in d) {
-      const rows = [['תאריך','שעה','סטטוס','מגדל','חלקות','דונם','מרססים','רחפנים','שלטים','טאבלטים','רכב','חומרים','נפח ל/ד׳','רוח','משבים','כיוון','טמפ׳','לחות','מצב','הערות'],
-        ...list.map(s => [s.date, s.time, s.status, s.grower, sprayFields(s).map(f => f.name).join('; ') + (s.areasNote ? '; ' + s.areasNote : ''), fmtN(sprayDunam(s), 2), s.workers.join('; '), s.drones.join('; '), s.remotes.join('; '), s.tablets.join('; '), s.vehicles.join('; '),
-          (s.mats || []).map(x => `${x.m} ${x.q} ${unit(x.m)}`).join('; '), s.vol, s.wx?.wind, s.wx?.gust, s.wx?.dir, s.wx?.temp, s.wx?.hum, s.wx?.cond, s.notes])];
-      download(`יומן-ריסוס-${today()}.csv`, '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
+      const rows = [['תאריך','שעה','סטטוס','מגדל','חלקות','דונם','מרססים','רחפנים','שלטים','טאבלטים','רכב','חומרים','נפח ל/ד׳','רוח','משבים','כיוון','טמפ׳','לחות','מצב','הערות'].map(I18N.t),
+        ...list.map(s => [s.date, s.time, I18N.t(s.status), s.grower, sprayFields(s).map(f => f.name).join('; ') + (s.areasNote ? '; ' + s.areasNote : ''), fmtN(sprayDunam(s), 2), s.workers.join('; '), s.drones.join('; '), s.remotes.join('; '), s.tablets.join('; '), s.vehicles.join('; '),
+          (s.mats || []).map(x => `${x.m} ${x.q} ${unit(x.m)}`).join('; '), s.vol, s.wx?.wind, s.wx?.gust, I18N.t(s.wx?.dir), s.wx?.temp, s.wx?.hum, I18N.t(s.wx?.cond), s.notes])];
+      download(`${I18N.t('יומן ריסוס').replace(/ /g, '-')}-${today()}.csv`, '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
     }
     else if (d.id) openSpray(DB.get('sprays', d.id));
   };
