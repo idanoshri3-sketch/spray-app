@@ -407,3 +407,15 @@ body.locked main{margin:0 auto!important;padding-bottom:24px}
 .mlabel{background:rgba(15,23,42,.88);color:#fff;font:600 11px/1.35 system-ui,sans-serif;padding:4px 7px;border-radius:7px;max-width:230px;box-shadow:0 1px 4px rgba(0,0,0,.4);text-align:start;white-space:normal;box-sizing:border-box}
 .mlabel.sm{font-size:9px;max-width:170px;padding:3px 5px}
 .mlabel.xs{font-size:9px;padding:1px 5px;white-space:nowrap;max-width:none;border-radius:5px}
+.msgs li{align-items:flex-start;cursor:pointer}
+.msgs .mt{white-space:pre-wrap;margin:2px 0;overflow-wrap:anywhere}
+.msgs .ico-av{width:34px;height:34px;font-size:15px}
+.shotbar{position:absolute;top:8px;inset-inline:8px;z-index:1000;display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--card);color:var(--ink);border:2px solid #facc15;border-radius:14px;padding:8px 10px;box-shadow:0 4px 16px rgba(0,0,0,.25)}
+.shotbar .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shotbar .sp{min-width:0;flex:1 1 100%}
+.shotbar .btn.pri{flex:1}
+.shotbar .muted{white-space:normal}
+.mapcard .btn{padding-inline:10px}
+.mapcard .row{flex-wrap:wrap}
+.mapcard .row .sp{flex:1 1 100%}
+.mapcard .row .btn{flex:1}

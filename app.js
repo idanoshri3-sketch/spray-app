@@ -40,6 +40,7 @@ const DB = {
   get(kind, id) { return this.data[kind]?.[id]; },
   put(kind, rec, silent) {
     rec.id ||= uid();
+    if (!rec.created_at && !rec.by) { try { rec.by = Auth.member?.username || me() || ''; } catch {} } // who wrote it (message history)
     rec.created_at ||= new Date().toISOString();
     rec.updated_at = new Date().toISOString();
     (this.data[kind] ||= {})[rec.id] = rec;
@@ -290,6 +291,7 @@ $('#langBtn').onclick = () => I18N.set(I18N.lang === 'en' ? 'he' : 'en');
 $('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 $('#scrim').onclick = () => menu(false);
 $('#drawer').addEventListener('click', e => { if (e.target.closest('a')) menu(false); });
+document.addEventListener('click', e => { if (e.target.closest('#tabbar a[data-r="map"], #drawer a[data-r="map"]') && UI.mapDay) { UI.mapDay = false; MapV.fitted = null; MapV.shot = null; if (UI.map) setTimeout(() => MapV.refresh()); } }, true);
 const route = () => (location.hash.slice(1) in ROUTES ? location.hash.slice(1) : 'home');
 addEventListener('hashchange', () => { menu(false); render(true); });
 
@@ -648,6 +650,48 @@ const Shapes = {
   }
 };
 const isPlot = f => Shapes.role(f) === 'plot';
+const areaName = a => a.name.split(/:| \| /)[0].trim().slice(0, 30);
+// today's plots: from today's spray days of this user (or all of today's, if none is theirs)
+function todayFields(who = me(), d = today()) {
+  const sp = DB.list('sprays').filter(s => s.date === d && s.status !== 'בוטל'), mine = sp.filter(s => !s.workers?.length || s.workers.includes(who));
+  return [...new Map((mine.length ? mine : sp).flatMap(sprayFields).map(f => [f.id, f])).values()];
+}
+// draw chosen areas on satellite tiles into a PNG (north up), with the plots, yellow circles and a title
+async function shotImage({areas, plots, zones, lines, marks, day}) {
+  const geos = (areas.length ? areas : plots).map(f => f.geo).filter(Boolean);
+  const b = L.geoJSON({type: 'GeometryCollection', geometries: geos}).getBounds(); if (!b.isValid()) throw new Error('אין שטח');
+  const P = (lat, lng, z) => { const sc = 256 * 2 ** z, r = lat * Math.PI / 180; return [(lng + 180) / 360 * sc, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * sc]; };
+  let z = 19; for (; z > 8; z--) { const a = P(b.getNorth(), b.getWest(), z), c = P(b.getSouth(), b.getEast(), z); if (Math.max(c[0] - a[0], c[1] - a[1]) <= 1500) break; }
+  const a = P(b.getNorth(), b.getWest(), z), c = P(b.getSouth(), b.getEast(), z), pad = Math.max(40, (c[0] - a[0]) * .06, (c[1] - a[1]) * .06);
+  const x0 = a[0] - pad, y0 = a[1] - pad, W = Math.round(Math.max(c[0] - a[0] + 2 * pad, 720)), H = Math.round(c[1] - a[1] + 2 * pad), HD = 76;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H + HD; const g = cv.getContext('2d');
+  g.fillStyle = '#c9d3c4'; g.fillRect(0, HD, W, H);
+  const xs = Math.floor(x0 / 256), ys = Math.floor(y0 / 256), xe = Math.floor((x0 + W) / 256), ye = Math.floor((y0 + H) / 256);
+  const tile = (tx, ty) => new Promise(ok => { const im = new Image(); im.crossOrigin = 'anonymous'; const t = setTimeout(() => ok(null), 9000);
+    im.onload = () => { clearTimeout(t); ok(im); }; im.onerror = () => { clearTimeout(t); ok(null); };
+    im.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`; });
+  const jobs = []; for (let tx = xs; tx <= xe; tx++) for (let ty = ys; ty <= ye; ty++) jobs.push(tile(tx, ty).then(im => im && g.drawImage(im, tx * 256 - x0, ty * 256 - y0 + HD)));
+  await Promise.all(jobs);
+  const pt = ([lng, lat]) => { const p = P(lat, lng, z); return [p[0] - x0, p[1] - y0 + HD]; };
+  const rings = geo => !geo ? [] : geo.type === 'Polygon' ? geo.coordinates : geo.type === 'MultiPolygon' ? geo.coordinates.flat() : geo.type === 'GeometryCollection' ? geo.geometries.flatMap(rings) : geo.type === 'LineString' ? [geo.coordinates] : [];
+  const path = (geo, close = true) => { g.beginPath(); for (const r of rings(geo)) r.forEach((q, i) => { const [x, y] = pt(q); i ? g.lineTo(x, y) : g.moveTo(x, y); }), close && g.closePath(); };
+  g.save(); g.beginPath(); g.rect(0, HD, W, H); g.clip(); g.lineJoin = 'round';
+  for (const f of lines) { path(f.geo); g.strokeStyle = /^#[0-9a-f]{6}$/i.test(f.props?.stroke || '') ? f.props.stroke : '#fff'; g.lineWidth = 2; g.stroke(); }
+  for (const f of plots) { if (!f.geo) continue; const col = STATUS_COLOR[f.status] || '#f08a12'; path(f.geo); g.globalAlpha = f.status === 'בוצע' ? .5 : .3; g.fillStyle = col; g.fill(); g.globalAlpha = 1; g.strokeStyle = col; g.lineWidth = 2.5; g.stroke(); }
+  for (const f of zones) { path(f.geo); g.globalAlpha = .4; g.fillStyle = ZONE.color; g.fill(); g.globalAlpha = 1; g.strokeStyle = ZONE.color; g.lineWidth = 2; g.stroke(); }
+  for (const f of areas) { path(f.geo); g.strokeStyle = '#000'; g.lineWidth = 7; g.globalAlpha = .35; g.stroke(); g.globalAlpha = 1; g.strokeStyle = '#facc15'; g.lineWidth = 4; g.stroke(); }
+  for (const f of marks) if (f.geo?.type === 'Point') { const [x, y] = pt(f.geo.coordinates); g.beginPath(); g.arc(x, y, 7, 0, 7); g.fillStyle = '#2563eb'; g.fill(); g.lineWidth = 3; g.strokeStyle = '#fff'; g.stroke(); }
+  g.font = 'bold 22px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const f of areas) { const bb = L.geoJSON(f.geo).getBounds(), [x, y] = pt([bb.getCenter().lng, bb.getNorth()]), t = areaName(f), w = g.measureText(t).width + 18, yy = Math.max(y + 22, HD + 20);
+    g.fillStyle = 'rgba(15,23,42,.85)'; g.fillRect(x - w / 2, yy - 16, w, 32); g.fillStyle = '#fff'; g.fillText(t, x, yy); }
+  g.restore();
+  const inA = plots.filter(f => f.geo && b.pad(.05).intersects(L.geoJSON(f.geo).getBounds())), dn = inA.filter(f => f.status === 'בוצע');
+  g.fillStyle = '#14532d'; g.fillRect(0, 0, W, HD); g.fillStyle = '#fff'; g.direction = I18N.lang === 'en' ? 'ltr' : 'rtl'; g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+  const X = g.direction === 'rtl' ? W - 18 : 18, T = I18N.t;
+  g.font = 'bold 26px system-ui, sans-serif'; g.fillText((areas.length ? T('אזור') + ' ' + areas.map(areaName).join(', ') : T(day ? 'מפת היום' : 'מפה')) + ' · ' + new Date().toLocaleDateString(I18N.loc, {weekday: 'short', day: 'numeric', month: 'numeric'}), X, 34);
+  g.font = '18px system-ui, sans-serif'; g.fillText(`${inA.length} ${T('חלקות')} · ${fmtN(inA.reduce((s, f) => s + f.area, 0), 0)} ${T('דונם')} · ${T('בוצע')} ${dn.length}/${inA.length}`, X, 62);
+  return new Promise((ok, no) => cv.toBlob(bl => bl ? ok(bl) : no(new Error('canvas')), 'image/png'));
+}
 
 const MapV = {
   layers: {}, hidden: new Set(),
@@ -686,13 +730,15 @@ const MapV = {
         <button data-rot="-15" title="סיבוב שמאלה">⟲<small>סובב</small></button>
         <button data-rot="15" title="סיבוב ימינה">⟳<small>סובב</small></button>
         <button id="quickBtn" title="סימון מהיר">✓<small>סימון</small></button>
-        <button id="lblBtn" title="כיתוב של נקודות המידע">Aa<small>כיתוב</small></button>`;
+        <button id="lblBtn" title="כיתוב של נקודות המידע">Aa<small>כיתוב</small></button>
+        <button id="shotBtn" title="צילום אזורים ושיתוף">📷<small>צילום</small></button>`;
       L.DomEvent.disableClickPropagation(d);
       d.onclick = ev => {
         const b = ev.target.closest('button'); if (!b) return;
         if (b.dataset.rot) m.setBearing(m.getBearing() + +b.dataset.rot);
         if (b.id === 'northBtn') m.setBearing(0);
         if (b.id === 'locBtn') { if (MapV.follow) { m.stopLocate(); MapV.follow = false; MapV.me?.remove(); MapV.acc?.remove(); MapV.me = MapV.acc = null; b.classList.remove('on'); } else { MapV.follow = true; MapV.first = true; b.classList.add('on'); m.locate({watch: true, enableHighAccuracy: true}); } }
+        if (b.id === 'shotBtn') MapV.shot ? MapV.shotEnd() : MapV.shotStart();
         if (b.id === 'lblBtn') { const on = localStorage.getItem('agri.lbl') === '0'; localStorage.setItem('agri.lbl', on ? '1' : '0'); b.classList.toggle('on', on); MapV.placeLabels(); }
         if (b.id === 'quickBtn') { MapV.quick = !MapV.quick; b.classList.toggle('on', MapV.quick); toast(MapV.quick ? 'סימון מהיר: לחיצה על שטח מסמנת אותו כבוצע' : 'סימון מהיר כבוי'); }
       };
@@ -712,15 +758,25 @@ const MapV = {
     this.lbl = L.featureGroup().addTo(m);
     let lt; const relabel = () => { clearTimeout(lt); lt = setTimeout(() => this.placeLabels(), 120); };
     m.on('zoomend moveend rotate resize', relabel);
-    this.fitted = null;
+    m.on('click', e => { if (this.shot) this.shotPick(e.latlng); });
+    this.fitted = null; this.shot = null;
     this.refresh();
+    if (UI.shotNow) { UI.shotNow = false; this.shotStart(); }
   },
 
   refresh() {
     const m = UI.map; if (!m) return;
     const Lr = this.activeLayer(), gk = this.groupKey(), cb = this.colorBy();
     const allFs = Lr ? DB.list('fields').filter(f => f.layer === Lr.id) : [];
-    const fs = allFs.filter(isPlot), others = allFs.filter(f => !isPlot(f));
+    const day = !!UI.mapDay; let fs, others, dayB = null;
+    if (day) { // today's map: only today's plots, and the circles, pins and areas around them
+      fs = todayFields();
+      dayB = fs.length ? L.geoJSON({type: 'GeometryCollection', geometries: fs.map(f => f.geo).filter(Boolean)}).getBounds() : null;
+      const near = dayB?.pad(.3); others = near ? allFs.filter(f => !isPlot(f) && f.geo && near.intersects(L.geoJSON(f.geo).getBounds())) : [];
+    } else { fs = allFs.filter(isPlot); others = allFs.filter(f => !isPlot(f)); }
+    this.cur = {fs, others, day};
+    $('#pageTitle').textContent = day ? 'מפת היום' : ROUTES.map;
+    this.areas = others.filter(f => Shapes.role(f) === 'outline' && Shapes.rings(f.geo).length);
     this.blk = Shapes.blocks(fs);
     const groups = {};
     for (const f of fs) (groups[this.groupOf(f, gk)] ||= []).push(f);
@@ -730,8 +786,11 @@ const MapV = {
     const propKeys = [...new Set(fs.flatMap(f => Object.keys(f.props || {})))].filter(k => !/^(styleUrl|styleHash|styleMapHash|stroke|fill|visibility|description)/.test(k));
 
     this.fg.clearLayers(); this.plotLyrs = []; this.marks = [];
-    for (const f of others.filter(f => Shapes.role(f) === 'outline')) // big area: line only, taps go through to the plots
-      this.fg.addLayer(L.geoJSON(f.geo, {interactive: false, style: {color: /^#[0-9a-f]{6}$/i.test(f.props?.stroke || '') ? f.props.stroke : '#ffffff', weight: 2.5, opacity: .95, fill: false}}));
+    for (const f of others.filter(f => Shapes.role(f) === 'outline')) { // big area: line only, taps go through to the plots
+      const col = /^#[0-9a-f]{6}$/i.test(f.props?.stroke || '') ? f.props.stroke : '#ffffff', on = this.shot?.has(f.id);
+      this.fg.addLayer(L.geoJSON(f.geo, {interactive: false, style: !this.shot ? {color: col, weight: 2.5, opacity: .95, fill: false}
+        : on ? {color: '#facc15', weight: 6, opacity: 1, fillColor: '#facc15', fillOpacity: .22} : {color: col, weight: 4, opacity: 1, dashArray: '10 7', fillColor: col, fillOpacity: .1}}));
+    }
     for (const f of fs) {
       const g = this.groupOf(f, gk); if (this.hidden.has(g)) continue;
       const col = cb === 'status' ? STATUS_COLOR[f.status] : gColor[g];
@@ -757,16 +816,27 @@ const MapV = {
     this.airFg.clearLayers();
     for (const a of DB.list('airspace').filter(a => a.geo && ((a.to || a.from) >= today() && a.from <= nextDay(today()) || a.id === UI.mapAir)))
       this.airFg.addLayer(L.geoJSON(a.geo, {style: AIR_STYLE}).bindTooltip(`⚠ ${esc(a.title)} · ${fmtD(a.from)} · ${esc(airTxt(a))}`, {sticky: true}));
-    if (Lr && this.fitted !== Lr.id && this.fg.getLayers().length) { m.fitBounds(this.fg.getBounds(), {padding: [20, 20]}); this.fitted = Lr.id; }
-    if (UI.mapFocus?.length) { const b = L.geoJSON({type: 'GeometryCollection', geometries: UI.mapFocus}).getBounds(); UI.mapFocus = null; if (b.isValid()) { m.fitBounds(b, {padding: [30, 30], maxZoom: 17}); this.fitted = Lr?.id; } }
+    const fk = day ? 'day' : Lr?.id;
+    if (fk && this.fitted !== fk && (day ? dayB : this.fg.getLayers().length)) { m.fitBounds(day ? dayB : this.fg.getBounds(), {padding: [24, 24], maxZoom: 17}); this.fitted = fk; }
+    if (UI.mapFocus?.length) { const b = L.geoJSON({type: 'GeometryCollection', geometries: UI.mapFocus}).getBounds(); UI.mapFocus = null; if (b.isValid()) { m.fitBounds(b, {padding: [30, 30], maxZoom: 17}); this.fitted = fk; } }
+    this.shotBar();
 
     $('#legend').innerHTML = (cb === 'status' ? Object.entries(STATUS_COLOR).map(([k, c]) => `<span><i class="sw" style="background:${c}"></i>${k}</span>`).join('') : 'צבע לפי קבוצה') + (this.airFg.getLayers().length ? '<span><i class="sw air"></i>סגירה אווירית</span>' : '');
 
     const layers = DB.list('layers').sort((a, b) => b.created_at.localeCompare(a.created_at));
     const tot = fs.reduce((s, f) => s + f.area, 0), done = fs.filter(f => f.status === 'בוצע').reduce((s, f) => s + f.area, 0);
     const side = $('#side');
-    side.dataset.snap = UI.snap || (Lr ? 'peek' : 'half');
+    side.dataset.snap = UI.snap || (Lr || day ? 'peek' : 'half');
     const pctW = tot ? Math.round(done / tot * 100) : 0;
+    if (day) {
+      side.innerHTML = `<button class="handle" data-tg aria-label="הגדלה או הקטנה של הלוח"><i></i></button><div class="in">
+        <div class="row" style="margin-bottom:8px"><div class="sp"><b>מפת היום · ${esc(fmtD(today()))}</b><div class="muted">${fs.length ? `${fmtN(done, 0)} / ${fmtN(tot, 0)} דונם · ${fs.filter(f => f.status === 'בוצע').length}/${fs.length} חלקות` : 'אין שטחים משובצים להיום'}</div></div>
+          <button class="btn sm" data-week>${ic('map')}מפה שבועית</button></div>
+        ${fs.length ? `<div class="bar" style="margin-bottom:14px"><i style="width:${pctW}%"></i></div>
+          <div class="row"><button class="btn sm" data-shot>📷 צילום ושיתוף</button></div>
+          <div class="muted" style="margin-top:10px">${fs.map(f => esc(f.name) + (f.status !== 'ממתין' ? ` (${esc(f.status)})` : '')).join(' · ')}</div>`
+          : '<div class="muted">משבצים שטחים ליום בטופס יום הריסוס</div>'}</div>`;
+    } else
     side.innerHTML = `<button class="handle" data-tg aria-label="הגדלה או הקטנה של הלוח"><i></i></button><div class="in">
       <div class="row" style="margin-bottom:8px"><div class="sp"><b>${Lr ? esc(Lr.name) : 'אין מפה שבועית'}</b>${Lr ? `<div class="muted">${fmtN(done, 0)} / ${fmtN(tot, 0)} דונם · ${pctW}% · ${fs.filter(f => f.status === 'בוצע').length}/${fs.length} חלקות</div>` : ''}</div></div>
       ${Lr ? `<div class="bar" style="margin-bottom:14px"><i style="width:${pctW}%"></i></div>` : ''}
@@ -807,6 +877,8 @@ const MapV = {
     };
     side.onclick = e => {
       const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
+      if ('week' in d) { UI.mapDay = false; this.shot = null; this.fitted = null; this.refresh(); return; }
+      if ('shot' in d) return this.shotStart();
       if ('tg' in d) { UI.snap = side.dataset.snap = {peek: 'half', half: 'full', full: 'peek'}[side.dataset.snap] || 'half'; }
       if (d.all) { gNames.forEach(g => +d.all ? this.hidden.delete(g) : this.hidden.add(g)); this.refresh(); }
       if (d.zoom) { this.hidden.delete(d.zoom); this.refresh(); const b = L.geoJSON({type: 'FeatureCollection', features: groups[d.zoom].map(f => ({type: 'Feature', geometry: f.geo}))}).getBounds(); if (b.isValid()) m.fitBounds(b, {padding: [30, 30]}); }
@@ -820,6 +892,40 @@ const MapV = {
     setTimeout(() => m.invalidateSize(), 0);
   },
 
+  // photo of chosen areas for WhatsApp: mark the areas on the map, pick one or more, then share an image
+  shotStart() {
+    if (!this.cur?.fs.length && !this.areas?.length) return toast('אין שטחים במפה לצילום');
+    if (!this.areas.length) return this.shotGo(); // no areas in the file: photo of what is on this map
+    this.shot = new Set(this.areas.length === 1 ? [this.areas[0].id] : []); $('#shotBtn')?.classList.add('on'); this.refresh();
+    if (this.areas.length > 1) toast('לחצו על האזורים לצילום');
+  },
+  shotEnd() { this.shot = null; $('#shotBtn')?.classList.remove('on'); this.refresh(); },
+  shotPick(ll) {
+    const pt = [ll.lng, ll.lat], hit = this.areas.filter(a => Shapes.rings(a.geo).some(r => Shapes.inside(pt, r))).sort((a, b) => a.area - b.area)[0];
+    if (!hit) return toast('לחצו בתוך אחד האזורים');
+    this.shot.has(hit.id) ? this.shot.delete(hit.id) : this.shot.add(hit.id); vib(); this.refresh();
+  },
+  shotBar() {
+    $('#shotBar')?.remove(); if (!this.shot) return;
+    const n = this.shot.size, wrap = UI.map.getContainer();
+    wrap.insertAdjacentHTML('beforeend', `<div id="shotBar" class="shotbar"><div class="sp"><b>צילום אזורים</b><div class="muted">${n ? 'נבחרו ' + this.areas.filter(a => this.shot.has(a.id)).map(a => esc(areaName(a))).join(', ') : 'לחצו על אזור במפה. אפשר כמה'}</div></div>
+      ${this.areas.length > 1 ? '<button class="btn sm" data-sall>הכל</button>' : ''}<button class="btn sm pri" data-sgo ${n ? '' : 'disabled'}>📷 שיתוף</button><button class="btn sm" data-sx aria-label="ביטול">✕</button></div>`);
+    const bar = $('#shotBar'); L.DomEvent.disableClickPropagation(bar);
+    bar.onclick = e => { const t = e.target.closest('button'); if (!t) return;
+      if ('sx' in t.dataset) this.shotEnd(); else if ('sall' in t.dataset) { this.shot = new Set(this.areas.map(a => a.id)); this.refresh(); } else if ('sgo' in t.dataset) this.shotGo(); };
+  },
+  async shotGo() {
+    const sel = this.areas.filter(a => this.shot?.has(a.id)), {fs, others, day} = this.cur;
+    toast('מכין תמונה…');
+    try {
+      const blob = await shotImage({areas: sel, plots: fs, zones: others.filter(f => Shapes.role(f) === 'zone'), lines: others.filter(f => Shapes.role(f) === 'outline'), marks: others.filter(f => Shapes.role(f) === 'mark'), day});
+      const names = sel.map(areaName), title = (names.length ? 'אזור ' + names.join(', ') : day ? 'מפת היום' : 'מפה') + ' · ' + fmtD(today());
+      const file = new File([blob], title.replace(/[\\/:*?"<>|]/g, '_') + '.png', {type: 'image/png'});
+      if (navigator.canShare?.({files: [file]})) await navigator.share({files: [file], title, text: title}).catch(() => {});
+      else download(file.name, blob, 'image/png');
+      if (this.shot) this.shotEnd();
+    } catch (e) { console.error(e); toast('הצילום נכשל: ' + e.message); }
+  },
   // text of each info pin, placed next to it where it covers the fewest plots, with a line back to the pin
   measure(html, cls) {
     const c = this.msz ||= {}, key = cls + '|' + html; if (c[key]) return c[key];
@@ -857,6 +963,7 @@ const MapV = {
   // plots that touch each other are one block: a tap acts on the whole block, a long press on one plot
   block(f) { return (this.blk?.get(f.id) || [f.id]).map(id => DB.get('fields', id)).filter(Boolean); },
   tap(f, ll) {
+    if (this.shot) return this.shotPick(ll);
     if (!this.quick) return this.popup(f, ll);
     const b = this.block(f), todo = b.filter(x => x.status !== 'בוצע'), nm = b.length > 1 ? `גוש של ${b.length} חלקות` : `"${f.name}"`;
     if (todo.length) { const prev = todo.map(x => ({...x})); DB.putMany('fields', todo.map(x => ({...x, status: 'בוצע', doneAt: today()}))); vib(); toast('✓ ' + (b.length > 1 ? nm : f.name) + ' סומן כבוצע', () => DB.putMany('fields', prev)); }
@@ -1128,6 +1235,7 @@ VIEWS.materials = v => listView(v, 'materials', m => { const r = remaining(m), l
 const pairOf = name => { if (!name) return ''; const eq = DB.list('equipment'); const e = eq.find(x => x.name === name); return e?.pair || eq.find(x => x.pair === name)?.name || ''; };
 const openFaults = () => DB.list('faults').filter(f => f.status !== 'תוקנה');
 const available = name => { const e = DB.list('equipment').find(x => x.name === name); if (e && ['בתיקון','לא תקין'].includes(e.status)) return false; return !openFaults().some(f => f.item === name || f.pairItem === name); };
+const FAULT_SECS = [['רחפנים', ['רחפן']], ['שלטים', ['שלט/בקר']], ['שונה', null]];
 const FAULT_TYPES = ['רחפן','שלט/בקר','רכב','טאבלט','סוללה','מטען','גנרטור','מיכל/משאבה','אחר'];
 const setEqStatus = (name, st) => { const e = DB.list('equipment').find(x => x.name === name); if (e && e.status !== st) DB.put('equipment', {...e, status: st}, true); };
 async function shrink(file, max = 1280) {
@@ -1208,14 +1316,16 @@ VIEWS.faults = v => {
       <div class="filters" style="margin:0">${[['open','פתוחות'],['fixed','תוקנו'],['all','הכל']].map(([k, l]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
       <button class="btn pri hide-m" data-add>${ic('plus')}דיווח תקלה</button></div>
     ${pool.length ? `<div class="card" style="margin-bottom:14px"><h3>מאגר רחפנים ושלטים ליום עבודה</h3><div class="row">${pool.sort((a, b) => a.name.localeCompare(b.name, 'he', {numeric: true})).map(e => `<span class="chip ${available(e.name) ? 's-ok' : 's-bad'}">${esc(e.name)}${available(e.name) ? '' : ' · בתיקון'}</span>`).join('')}</div></div>` : ''}
-    ${list.length ? `<div class="grid">${list.map(f => `<div class="card click lc" data-id="${esc(f.id)}">
+    ${list.length ? FAULT_SECS.map(([sec, types]) => { const fl = list.filter(f => types ? types.includes(f.type) : !FAULT_SECS.some(([, t]) => t?.includes(f.type))); return `
+    <div class="sec"><h3>${sec}</h3><span class="muted">${fl.length}</span></div>
+    ${fl.length ? `<div class="grid">${fl.map(f => `<div class="card click lc" data-id="${esc(f.id)}">
       <div class="top">${chip(f.status, cls[f.status])}<span class="chip">${esc(f.type)}</span><span class="when">${fmtRel(f.date)}</span></div>
       <h3>${esc(f.item || f.type)}${f.pairItem ? ` <span class="muted">+ ${esc(f.pairItem)}</span>` : ''}</h3>
       ${f.photos?.[0] ? `<img class="thumb" src="${f.photos[0]}" alt="">` : ''}
       <div class="clip">${esc(f.desc || '')}</div>
       <div class="muted">${f.reporter ? 'דיווח: ' + esc(f.reporter) : ''}${f.fixedAt ? ' · תוקן ' + fmtD(f.fixedAt) : ''}</div>
       ${f.status !== 'תוקנה' ? `<div class="acts"><button class="btn sm acc" data-fix="${esc(f.id)}">${ic('check')}תוקן</button></div>` : ''}
-    </div>`).join('')}</div>` : `<div class="empty">${ic('check')}<b>${mode === 'open' ? 'אין תקלות פתוחות. הכל עובד' : 'אין תקלות'}</b></div>`}`;
+    </div>`).join('')}</div>` : '<div class="muted" style="margin-bottom:8px">אין</div>'}`; }).join('') : `<div class="empty">${ic('check')}<b>${mode === 'open' ? 'אין תקלות פתוחות. הכל עובד' : 'אין תקלות'}</b></div>`}`;
   fab('דיווח תקלה', () => openFault());
   v.onclick = e => {
     const t = e.target.closest('[data-m],[data-add],[data-fix],[data-id]'); if (!t) return; const d = t.dataset;
@@ -1287,8 +1397,9 @@ SCHEMAS.reminders = { one: 'תזכורת', title: 'תזכורות',
     {k:'status', l:'סטטוס', t:'select', o: ['פתוחה','בוצעה'], d: 'פתוחה'}
   ] };
 const nextDay = (d, n = 1) => { const x = parseD(d); x.setDate(x.getDate() + n); if (n === 1 && x.getDay() === 6) x.setDate(x.getDate() + 1); return ymd(x); }; // skip Saturday
-const DEFAULT_END = ['רחפנים נוקו ונשטפו','מיכלים, משאבות ופיות נשטפו','סוללות הוכנסו לטעינה','שלטים וטאבלטים בטעינה','שאריות חומר אוחסנו בארון','רכב: נשאר דלק למחר','ציוד הוחזר ונעול'];
-const endItems = () => DB.get('config', 'endlist')?.items || DEFAULT_END;
+const DEFAULT_END = ['רחפנים נוקו','רכב: נשאר דלק למחר'];
+const OLD_END = 'רחפנים נוקו ונשטפו|מיכלים, משאבות ופיות נשטפו|סוללות הוכנסו לטעינה|שלטים וטאבלטים בטעינה|שאריות חומר אוחסנו בארון|רכב: נשאר דלק למחר|ציוד הוחזר ונעול';
+const endItems = () => { const it = DB.get('config', 'endlist')?.items; return it && it.join('|') !== OLD_END ? it : DEFAULT_END; };
 const CARRY_REASONS = ['רוח','גשם','תקלה','אין גישה לשטח','בקשת מגדל','לא הספקנו','אחר'];
 const matUnit = n => DB.list('materials').find(m => m.name === n)?.unit || '';
 const closeOf = (w, d = today()) => w && DB.list('closes').find(c => c.worker === w && c.date === d);
@@ -1392,13 +1503,10 @@ function openClose(rec = {}) {
           <input type="number" step="any" min="0" inputmode="decimal" class="lq" data-lm="${esc(m)}" value="${esc(x?.q ?? '')}" placeholder="0" aria-label="חזר למלאי"></div>`; }).join('') + '<div class="muted">כמות שחזרה לארון מתווספת חזרה למלאי</div>'
           : '<div class="muted">לא הוקצו חומרים ליום הזה</div>'}
       </fieldset>
-      <fieldset id="cs-e"><legend>ציוד ובטיחות</legend>
+      <fieldset id="cs-e"><legend>ציוד</legend>
         ${editEnd ? `<label>פריט בכל שורה<textarea id="endTxt" style="min-height:200px">${esc(ends.join('\n'))}</textarea></label><div class="row"><button type="button" class="btn sm pri" data-saveend>שמירת הרשימה</button><button type="button" class="btn sm" data-defend>שחזור ברירת מחדל</button></div>`
           : `<div class="checklist">${ends.map((t, i) => `<button type="button" class="ck sm ${c.ends[t] ? 'on' : ''}" data-end="${i}"><span class="box">${c.ends[t] ? '✓' : ''}</span>${esc(t)}</button>`).join('')}</div>
           <div class="row"><span class="muted sp">${endN} מתוך ${ends.length} סומנו</span><button type="button" class="btn sm" data-editend>עריכת הרשימה</button></div>`}
-        ${openFaults().length ? `<div class="donebar warn">תקלות פתוחות: ${openFaults().map(f => esc(f.item || f.type)).join(', ')}</div>` : ''}
-        <div class="lbl">אירוע בטיחות או כמעט-תאונה?<div class="seg">${['לא','כן'].map(o => `<label><input type="radio" name="safety" value="${o}" ${c.safety === o ? 'checked' : ''}><span>${o}</span></label>`).join('')}</div></div>
-        ${c.safety === 'כן' ? `<label>מה קרה<textarea name="safetyNote">${esc(c.safetyNote || '')}</textarea></label>` : ''}
       </fieldset>
       <fieldset id="cs-h"><legend>העברה למטיס הבא ולימים הבאים</legend>
         <label>הודעה למטיס הבא<textarea name="handover" placeholder="מה חשוב לדעת מחר: מצב ציוד, שטחים בעייתיים, תיאומים">${esc(c.handover || '')}</textarea></label>
@@ -1506,10 +1614,10 @@ VIEWS.closes = v => {
     else if ('more' in d) { UI.cMore = 1; render(); }
     else if ('csv' in d) {
       const T = I18N.t;
-      const rows = [['תאריך','שעה','מטיס','דונם','חלקות','שעות','לא הושלם','חזר למלאי','ציוד','בטיחות','הערות על השטח','הערות מהמגדל','הודעה למטיס הבא'].map(T),
+      const rows = [['תאריך','שעה','מטיס','דונם','חלקות','שעות','לא הושלם','חזר למלאי','ציוד','הערות על השטח','הערות מהמגדל','הודעה למטיס הבא'].map(T),
         ...all.map(c => [c.date, c.at, c.worker, fmtN(c.dunam || 0, 1), c.doneN, fmtN(c.hours || 0), (c.carry || []).map(x => `${x.name} (${[x.st, x.why].filter(Boolean).map(T).join(', ')})`).join('; '),
           (c.left || []).map(x => `${x.m} ${x.q}`).join('; '), `${Object.values(c.ends || {}).filter(Boolean).length}/${endItems().length}`,
-          c.safety === 'כן' ? T('כן') + ': ' + (c.safetyNote || '') : T('לא'), c.fieldNote, c.growerNote, c.handover])];
+          c.fieldNote, c.growerNote, c.handover])];
       download(`${T('סגירת יום').replace(/ /g, '-')}-${today()}.csv`, csvText(rows), 'text/csv');
     }
     else if (d.cid) openClose({...DB.get('closes', d.cid)});
@@ -1618,11 +1726,49 @@ function miniMap(fs, air, marks = []) {
   const m = UI.mini = L.map(el, {zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false, tap: false, rotateControl: false});
   L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom: 19}).addTo(m);
   const g = L.featureGroup().addTo(m);
-  for (const a of air) if (a.geo) L.geoJSON(a.geo, {style: AIR_STYLE, interactive: false}).addTo(g);
+  for (const a of air) if (a.geo) L.geoJSON(a.geo, {style: AIR_STYLE, interactive: false}).addTo(m);
   for (const f of fs) if (f.geo) { const c = STATUS_COLOR[f.status]; L.geoJSON(f.geo, {interactive: false, style: {color: c, weight: 2, fillColor: c, fillOpacity: f.status === 'בוצע' ? .55 : .3}, pointToLayer: (_, ll) => L.circleMarker(ll, {radius: 6, color: c})}).addTo(g); }
   for (const f of marks) if (f.geo && Shapes.role(f) === 'zone') L.geoJSON(f.geo, {interactive: false, style: ZONE}).addTo(m);
   if (g.getLayers().length) m.fitBounds(g.getBounds(), {padding: [14, 14], maxZoom: 16}); else m.setView([32.18, 34.92], 11);
 }
+
+/* ================= message history: everything people wrote, newest first ================= */
+ROUTES.history = 'היסטוריית הודעות';
+function messages() {
+  const T = I18N.t, out = [], add = (type, by, at, text, sub, open) => { if (text && String(text).trim()) out.push({type, by: by || '', at: at || '', text: String(text).trim(), sub: sub || '', open}); };
+  for (const f of DB.list('faults')) add('תקלה', f.reporter || f.by, f.created_at, f.desc || (f.item || f.type), [T(f.type), f.item, f.pairItem].filter(Boolean).join(' · ') + (f.status === 'תוקנה' ? ' · ' + T('תוקנה') : ''), ['faults', f.id]);
+  for (const c of DB.list('closes')) {
+    const at = c.date + 'T' + (c.at || '23:00') + ':00';
+    add('העברה למטיס הבא', c.worker || c.by, at, c.handover, T('סגירת יום') + ' ' + fmtD(c.date), ['closes', c.id]);
+    add('הערות על השטח', c.worker || c.by, at, c.fieldNote, T('סגירת יום') + ' ' + fmtD(c.date), ['closes', c.id]);
+    add('הערות מהמגדל', c.worker || c.by, at, c.growerNote, T('סגירת יום') + ' ' + fmtD(c.date), ['closes', c.id]);
+    if (c.safety === 'כן') add('בטיחות', c.worker || c.by, at, c.safetyNote || 'אירוע בטיחות', T('סגירת יום') + ' ' + fmtD(c.date), ['closes', c.id]);
+  }
+  for (const r of DB.list('reminders')) if (!r.auto) add('תזכורת', r.by || DB.get('closes', r.closeId)?.worker, r.created_at, r.text, `${T('לתאריך')} ${fmtD(r.date)}${r.who && r.who !== 'כולם' ? ' · ' + T('עבור') + ' ' + r.who : ''}${r.status === 'בוצעה' ? ' · ' + T('בוצעה') : ''}`, ['reminders', r.id]);
+  for (const r of DB.list('requests')) add('בקשת לקוח', r.by, r.created_at, [r.grower, r.notes].filter(Boolean).join(': '), [r.place, r.dunam && r.dunam + ' ' + T('ד׳'), T(r.status)].filter(Boolean).join(' · '), ['requests', r.id]);
+  for (const s of DB.list('sprays')) add('יום ריסוס', s.by, s.created_at, s.notes, [s.grower, fmtD(s.date)].filter(Boolean).join(' · '), ['sprays', s.id]);
+  for (const t of DB.list('tasks')) add('משימה', t.by, t.created_at, [t.title, t.notes].filter(Boolean).join(': '), T(t.status), ['tasks', t.id]);
+  return out.sort((a, b) => b.at.localeCompare(a.at));
+}
+VIEWS.history = v => {
+  const all = messages(), types = ['הכל', ...new Set(all.map(m => m.type))], f = types.includes(UI.hType) ? UI.hType : 'הכל';
+  const list = all.filter(m => f === 'הכל' || m.type === f), n = UI.hN || 60;
+  const when = s => { const d = s.slice(0, 10); return fmtRel(d) + (s.length > 11 ? ' ' + new Date(s).toLocaleTimeString(I18N.loc, {hour: '2-digit', minute: '2-digit'}) : ''); };
+  v.innerHTML = `<div class="head"><h2>היסטוריית הודעות</h2></div>
+    <div class="filters">${types.map(t => `<button data-t="${esc(t)}" class="${t === f ? 'on' : ''}">${esc(t)}</button>`).join('')}</div>
+    ${list.length ? `<ul class="plain card msgs">${list.slice(0, n).map((m, i) => `<li data-i="${i}"><span class="ico-av">${esc((m.by || '?').slice(0, 1))}</span>
+      <div class="sp"><div class="row" style="gap:6px"><b>${esc(m.by || 'לא ידוע')}</b><span class="chip">${esc(m.type)}</span><span class="muted sp" style="text-align:end">${esc(when(m.at))}</span></div>
+      <div class="mt" data-raw dir="auto">${esc(m.text)}</div>${m.sub ? `<div class="muted" data-raw>${esc(m.sub)}</div>` : ''}</div></li>`).join('')}</ul>
+      ${list.length > n ? `<button class="btn" data-more style="margin-top:10px">עוד ${list.length - n}</button>` : ''}`
+      : `<div class="empty">${ic('note')}<b>אין הודעות עדיין</b></div>`}`;
+  v.onclick = e => {
+    const t = e.target.closest('[data-t],[data-more],li[data-i]'); if (!t) return;
+    if (t.dataset.t) { UI.hType = t.dataset.t; UI.hN = 60; render(); }
+    else if ('more' in t.dataset) { UI.hN = n + 60; render(); }
+    else { const [k, id] = list[+t.dataset.i].open || []; const r = k && DB.get(k, id);
+      if (!r) return; if (k === 'faults') openFault(r); else if (k === 'closes') openClose({...r}); else if (k === 'sprays') openSpray(r); else openForm(k, {...r}); }
+  };
+};
 
 /* ================= users: login, manager approval ================= */
 const Auth = {
@@ -1848,9 +1994,7 @@ VIEWS.home = v => {
   let wxd; try { wxd = JSON.parse(localStorage.getItem('agri.wx'))?.d; } catch {}
   const closed = closeOf(who);
   const work = who && !closed && (onShift || doneCheck(who));
-  const myToday = todays.filter(s => !s.workers.length || s.workers.includes(who));
-  const dayFs = [...new Map(myToday.flatMap(sprayFields).map(f => [f.id, f])).values()];
-  const mapFs = dayFs.length ? dayFs : fs, air = airOn(td);
+  const dayFs = todayFields(who), mapFs = dayFs, air = airOn(td);
   const mDone = mapFs.filter(f => f.status === 'בוצע'), mTot = mapFs.reduce((a, f) => a + (f.area || 0), 0), mDun = mDone.reduce((a, f) => a + (f.area || 0), 0);
   const myTmr = who ? tomorrow.filter(s => s.workers.includes(who)) : [];
   const pushAsk = who && !work && Push.can() && !Push.on() && localStorage.getItem('agri.pushNo') !== '1';
@@ -1858,9 +2002,10 @@ VIEWS.home = v => {
   v.innerHTML = `
     <div class="hello"><div class="sp"><h2>${greet}${who ? ', ' + esc(who) : ''}</h2><div class="muted">${new Date().toLocaleDateString(I18N.loc, {weekday: 'long', day: 'numeric', month: 'long'})}</div></div></div>
     ${installBanner()}
-    ${work && (mapFs.length || L0) ? `<div class="card mapcard"><div id="miniMap" role="button" aria-label="פתיחת מפה" data-openmap></div>
-      <div class="row"><div class="sp"><b>${dayFs.length ? 'השטחים של היום' : esc(L0?.name || 'מפה שבועית')}</b><div class="muted">${mDone.length}/${mapFs.length} חלקות · ${fmtN(mDun, 0)}/${fmtN(mTot, 0)} ד׳</div></div>
-      <button class="btn" data-mark>${ic('check')}סימון</button><button class="btn pri" data-openmap>${ic('map')}מפה</button></div></div>` : ''}
+    ${dayFs.length ? `<div class="card mapcard"><div id="miniMap" role="button" aria-label="פתיחת מפת היום" data-openmap></div>
+      <div class="row"><div class="sp"><b>מפת היום</b><div class="muted">${mDone.length}/${mapFs.length} חלקות · ${fmtN(mDun, 0)}/${fmtN(mTot, 0)} ד׳</div></div>
+      <button class="btn" data-shot>📷 צילום</button><button class="btn" data-mark>${ic('check')}סימון</button><button class="btn pri" data-openmap>${ic('map')}מפה</button></div></div>`
+      : work ? `<a class="card airc" href="#map" data-week><span class="ico b">${ic('map')}</span><div class="sp"><b>אין שטחים משובצים להיום</b><div class="muted">משבצים חלקות ביום הריסוס · למפה השבועית</div></div>${ic('chev', 'chev')}</a>` : ''}
     ${notesCard()}
     ${air.length ? `<a class="card airc" href="#airspace"><span class="ico r">${ic('alert')}</span><div class="sp"><b>סגירות אוויריות היום</b>${air.map(a => `<div>${esc(a.title)} <span class="muted">· ${esc(airTxt(a))}</span></div>`).join('')}</div>${ic('chev', 'chev')}</a>` : ''}
     ${wantClose ? `<a class="banner g" href="#" data-close>${ic('note')}<div style="flex:1">סגירת יום<small>מה לא הושלם, חומרים, הודעות ותזכורות למחר</small></div>${ic('chev')}</a>` : ''}
@@ -1892,12 +2037,14 @@ VIEWS.home = v => {
       : `<div class="row" style="padding:6px 0"><span class="ico" style="background:var(--green-l);color:var(--green-d)">${ic('check')}</span><b>הכל תקין</b></div>`}</div>`;
   v.onclick = e => {
     if (remClick(e)) return;
-    const t = e.target.closest('[data-new],[data-fault],[data-mark],[data-shift],[data-open],[data-finish],[data-k],[data-close],[data-openmap]'); if (!t) return; const d = t.dataset;
+    const t = e.target.closest('[data-new],[data-fault],[data-mark],[data-shift],[data-open],[data-finish],[data-k],[data-close],[data-openmap],[data-shot],[data-week]'); if (!t) return; const d = t.dataset;
+    if ('week' in d) { UI.mapDay = false; return; }
+    if ('shot' in d) { UI.mapDay = true; UI.shotNow = true; MapV.fitted = null; location.hash = 'map'; return; }
     if ('close' in d) { e.preventDefault(); return openClose(closed ? {...closed} : {}); }
-    if ('openmap' in d) { UI.mapFocus = mapFs.map(f => f.geo).filter(Boolean); location.hash = 'map'; return; }
+    if ('openmap' in d) { UI.mapDay = true; MapV.fitted = null; location.hash = 'map'; return; }
     if ('new' in d) openSpray();
     else if ('fault' in d) openFault();
-    else if ('mark' in d) { MapV.quick = true; if (work) UI.mapFocus = mapFs.map(f => f.geo).filter(Boolean); location.hash = 'map'; }
+    else if ('mark' in d) { MapV.quick = true; UI.mapDay = !!dayFs.length; MapV.fitted = null; location.hash = 'map'; }
     else if ('shift' in d) { if (!who) location.hash = 'check'; else if (onShift && !closed) openClose(); else shiftToggle(who); }
     else if (d.open) openSpray(DB.get('sprays', d.open));
     else if (d.finish) finishSpray(DB.get('sprays', d.finish));
