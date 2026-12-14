@@ -193,7 +193,7 @@ const SCHEMAS = {
       {k:'day', l:'יום עבודה', t:'date'},
       {k:'grower', l:'מגדל', t:'text'},
       {k:'notes', l:'הערות', t:'textarea'},
-      {k:'role', l:'סוג הסימון', t:'select', o:['אוטומטי','חלקה','אזור צהוב','קו מתאר'], d:'אוטומטי'}
+      {k:'role', l:'סוג הסימון', t:'select', o:['אוטומטי','חלקה','אזור צהוב','קו מתאר','נקודת מידע'], d:'אוטומטי'}
     ] }
 };
 const hoursOf = h => { const s = hmToMin(h.start), e = hmToMin(h.end); if (s == null || e == null) return 0; return Math.max(0, (e - s + (e < s ? 1440 : 0) - (+h.brk || 0)) / 60); };
@@ -574,7 +574,7 @@ ${fields.map(f => `<Placemark><name>${esc(f.name)}</name><description>${esc(`${f
 }
 
 /* ===== shapes in a KML: plots, yellow circles near houses (not plots), big outline areas (not plots) ===== */
-const ROLE_TXT = {'חלקה': 'plot', 'אזור צהוב': 'zone', 'קו מתאר': 'outline'};
+const ROLE_TXT = {'חלקה': 'plot', 'אזור צהוב': 'zone', 'קו מתאר': 'outline', 'נקודת מידע': 'mark'};
 const ZONE = {color: '#facc15', weight: 2, fillColor: '#facc15', fillOpacity: .38};
 const Shapes = {
   cache: {},
@@ -601,7 +601,7 @@ const Shapes = {
     const info = {}, polys = [];
     for (const f of fs) {
       const rs = this.rings(f.geo).map(r => this.xy(r, lat0));
-      const auto = f.geo?.type === 'LineString' || f.geo?.type === 'MultiLineString' ? 'outline' : rs.length && this.rings(f.geo).every(r => this.circle(r)) ? 'zone' : 'plot';
+      const auto = f.geo?.type === 'Point' || f.geo?.type === 'MultiPoint' ? 'mark' : f.geo?.type === 'LineString' || f.geo?.type === 'MultiLineString' ? 'outline' : rs.length && this.rings(f.geo).every(r => this.circle(r)) ? 'zone' : 'plot';
       info[f.id] = {auto, rs, box: rs.length ? rs.flat().reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])], [1e12, 1e12, -1e12, -1e12]) : null, area: f.area};
       if (auto === 'plot' && rs.length) polys.push(f.id);
     }
@@ -611,6 +611,12 @@ const Shapes = {
       for (const j of polys) { if (j === id || info[j].area >= o.area) continue; const b = info[j].box, ctr = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
         if (o.rs.some(r => this.inside(ctr, r)) && ++n >= 2) { o.auto = 'outline'; break; } }
     }
+    // same line colour as the found outlines (and not the usual plot colour): also an outline, e.g. a small area with one plot
+    const col = f => f.props?.stroke || '', cnt = {};
+    for (const f of fs) if (info[f.id].auto === 'plot' && col(f)) cnt[col(f)] = (cnt[col(f)] || 0) + 1;
+    const plotCol = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+    const oc = new Set(fs.filter(f => info[f.id].auto === 'outline' && col(f) && col(f) !== plotCol).map(col));
+    for (const f of fs) if (info[f.id].auto === 'plot' && oc.has(col(f))) info[f.id].auto = 'outline';
     return this.cache[id] = {key, info, lat0};
   },
   role(f) { return ROLE_TXT[f.role] || this.layer(f.layer).info[f.id]?.auto || 'plot'; },
@@ -732,6 +738,8 @@ const MapV = {
       }
     }
     for (const f of others.filter(f => Shapes.role(f) === 'zone')) this.fg.addLayer(L.geoJSON(f.geo, {interactive: false, style: ZONE}));
+    for (const f of others.filter(f => Shapes.role(f) === 'mark')) // pins from the file (gates, area notes): tap to read
+      this.fg.addLayer(L.geoJSON(f.geo, {pointToLayer: (_, ll) => L.circleMarker(ll, {radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1})}).bindPopup(`<div class="pop" data-raw style="white-space:pre-wrap">${esc(f.name).replace(/ \| /g, '\n')}</div>`, {maxWidth: 280}));
     this.airFg.clearLayers();
     for (const a of DB.list('airspace').filter(a => a.geo && ((a.to || a.from) >= today() && a.from <= nextDay(today()) || a.id === UI.mapAir)))
       this.airFg.addLayer(L.geoJSON(a.geo, {style: AIR_STYLE}).bindTooltip(`⚠ ${esc(a.title)} · ${fmtD(a.from)} · ${esc(airTxt(a))}`, {sticky: true}));
@@ -768,8 +776,8 @@ const MapV = {
         </div>
         <div class="muted">${gf.length} חלקות · <b>${fmtN(a)}</b> דונם · בוצע ${fmtN(dn)}</div>
         <div class="row" style="margin-top:6px"><button class="btn sm" data-exp="${esc(g)}">הורדת KML</button><button class="btn sm" data-csv="${esc(g)}">טבלה</button><button class="btn sm" data-bulk="${esc(g)}">סמן כבוצע</button></div></div>`; }).join('')}
-      ${others.length ? `<details class="grp"><summary class="muted">לא נספרים כחלקות: ${others.filter(f => Shapes.role(f) === 'zone').length} עיגולים צהובים · ${others.filter(f => Shapes.role(f) === 'outline').length} קווי מתאר</summary>
-        ${others.map(f => `<div class="row" style="margin-top:6px"><i class="sw" style="background:${Shapes.role(f) === 'zone' ? ZONE.color : 'transparent'};border:2px solid ${Shapes.role(f) === 'zone' ? ZONE.color : '#999'}"></i><span class="sp">${esc(f.name)}</span><button class="btn sm" data-plot="${esc(f.id)}">זו חלקה</button></div>`).join('')}</details>` : ''}
+      ${others.length ? `<details class="grp"><summary class="muted">לא נספרים כחלקות: ${others.filter(f => Shapes.role(f) === 'zone').length} עיגולים צהובים · ${others.filter(f => Shapes.role(f) === 'outline').length} קווי מתאר · ${others.filter(f => Shapes.role(f) === 'mark').length} נקודות מידע</summary>
+        ${others.map(f => `<div class="row" style="margin-top:6px"><i class="sw" style="background:${{zone: ZONE.color, mark: '#2563eb'}[Shapes.role(f)] || 'transparent'};border:2px solid ${{zone: ZONE.color, mark: '#fff'}[Shapes.role(f)] || '#999'}"></i><span class="sp" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.name)}</span>${Shapes.role(f) === 'mark' ? '' : `<button class="btn sm" data-plot="${esc(f.id)}">זו חלקה</button>`}</div>`).join('')}</details>` : ''}
       <div class="row" style="margin-top:12px"><span class="sp"></span><button class="btn sm danger" data-dellayer>מחיקת מפה זו</button></div>
       ` : `<div class="empty">${ic('map')}<b>העלו את קובץ ה-KML של השבוע</b><span>כל חלקה תהפוך לשטח עם חישוב דונם, סטטוס וקבוצה</span></div>`}</div>`;
 
@@ -845,7 +853,7 @@ const MapV = {
         }));
         localStorage.setItem('agri.layer', layer.id); this.hidden.clear(); this.fitted = null;
         const mine = DB.list('fields').filter(f => f.layer === layer.id), nz = mine.filter(f => Shapes.role(f) === 'zone').length, no = mine.filter(f => Shapes.role(f) === 'outline').length;
-        toast(`נטענו ${mine.length - nz - no} חלקות${nz ? ` · ${nz} עיגולים צהובים` : ''}${no ? ` · ${no} קווי מתאר` : ''}`);
+        toast(`נטענו ${mine.filter(isPlot).length} חלקות${nz ? ` · ${nz} עיגולים צהובים` : ''}${no ? ` · ${no} קווי מתאר` : ''}`);
         this.refresh();
       } catch (e) { console.error(e); toast('שגיאה בקריאת ' + file.name + ': ' + e.message); }
     }

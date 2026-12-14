@@ -1,5 +1,7 @@
 // English interface. Data stays in Hebrew; only what is shown on screen is translated.
 window.I18N_EN = {
+  "נקודות מידע": "info pins",
+  "נקודת מידע": "Info pin",
   "לא נספרים כחלקות": "Not counted as plots",
   "עיגולים צהובים": "yellow circles",
   "קווי מתאר": "outlines",
