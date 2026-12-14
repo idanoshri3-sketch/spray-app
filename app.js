@@ -1489,7 +1489,9 @@ const Auth = {
     let bits = 0, val = 0, out = '';
     for (const x of b) { val = (val << 8) | x; bits += 8; while (bits >= 5) { out += A[(val >>> (bits - 5)) & 31]; bits -= 5; } val &= 255; }
     if (bits > 0) out += A[(val << (5 - bits)) & 31];
-    return 'u' + out + '@example.com';
+    // Supabase rejects reserved domains (example.com); the project's own host resolves but has no mailbox
+    let host = 'users.invalid'; try { host = new URL(Sync.cfg().url).hostname; } catch {}
+    return 'u' + out + '@' + host;
   },
   need: () => !!Sync.cfg().url && Auth.state !== 'ok',
   manager: () => Auth.member?.approved && Auth.member.role === 'manager',
