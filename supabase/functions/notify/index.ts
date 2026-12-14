@@ -2,6 +2,8 @@
 // Called every hour by pg_cron. Sends at the hour set in the app (default 19:00 Israel time),
 // and again until midnight only if that pilot's day changed.
 // Body: {} (scheduled) | {now: true} (send now to everyone working tomorrow) | {test: "worker name"}
+//       | {action: 'reset', user_id, password} (manager resets a user's password)
+// Manual calls need the logged-in user's token (Authorization header) and an approved member.
 import webpush from 'npm:web-push@3.6.7';
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
@@ -68,6 +70,18 @@ const put = (kind: string, rec: Rec) => sb.from('items').upsert({id: `${kind}:${
 Deno.serve(async req => {
   if (req.method === 'OPTIONS') return new Response('ok', {headers: cors});
   let body: Rec = {}; try { body = await req.json(); } catch { /* scheduled call */ }
+  if (body.test || body.now || body.action) { // manual calls: approved app users only
+    const jwt = (req.headers.get('authorization') || '').replace(/^Bearer /, '');
+    const {data: u} = await sb.auth.getUser(jwt);
+    const {data: m} = u?.user ? await sb.from('members').select('approved,role').eq('id', u.user.id).maybeSingle() : {data: null};
+    if (!m?.approved) return Response.json({error: 'not allowed'}, {status: 403, headers: cors});
+    if (body.action === 'reset') {
+      if (m.role !== 'manager') return Response.json({error: 'managers only'}, {status: 403, headers: cors});
+      if (String(body.password || '').length < 6) return Response.json({error: 'password too short'}, {status: 400, headers: cors});
+      const {error} = await sb.auth.admin.updateUserById(String(body.user_id), {password: String(body.password)});
+      return Response.json(error ? {error: error.message} : {ok: true}, {status: error ? 400 : 200, headers: cors});
+    }
+  }
   const now = local(), D = addDay(now.date, 1);
   const rows = await load(['sprays', 'push', 'airspace', 'reminders', 'config', 'pushlog']);
   const by = (k: string) => rows.filter(r => r.kind === k).map(r => r.data).filter(d => !d.deleted);

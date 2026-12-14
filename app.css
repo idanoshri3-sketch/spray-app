@@ -390,3 +390,16 @@ svg.i.inl{width:20px;height:20px;vertical-align:-4px;color:var(--blue)}
 .mapcard .row .sp{min-width:0}
 .mapcard .row b,.mapcard .row .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .mapcard .btn{padding-inline:14px}
+
+/* login gate */
+body.locked #tabbar,body.locked #menuBtn,body.locked #drawer,body.locked #scrim,body.locked .fab,body.locked #sync{display:none!important}
+body.locked main{margin:0 auto!important;padding-bottom:24px}
+.gatewrap{min-height:calc(100dvh - var(--top) - 40px);display:grid;place-items:center}
+.gbox{width:min(420px,100%);display:grid;gap:12px;text-align:center;padding:24px}
+.gbox img{margin:0 auto;border-radius:18px}
+.gbox h2{margin:0}
+.gbox label{text-align:start;display:grid;gap:6px;font-weight:700}
+.gbox .filters{justify-content:center;margin:0}
+.gbox .btn{min-height:52px;font-size:17px}
+.ico-av{width:44px;height:44px;border-radius:50%;background:var(--green);color:var(--on-green);display:grid;place-items:center;font-weight:800;font-size:20px;flex:none}
+.users li{flex-wrap:wrap;gap:8px}

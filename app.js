@@ -66,13 +66,18 @@ const Sync = {
   status(txt, cls) { const s = $('#sync'); this.st = [txt, cls]; const n = Object.keys(this.queue).length;
     if (!navigator.onLine && this.sb) { txt = n ? `לא מקוון · ${n} ממתינים` : 'לא מקוון'; cls = 'offline'; }
     s.lastElementChild.textContent = txt; s.className = 'sync ' + cls; s.title = txt; },
+  async client() {
+    if (this.sb) return this.sb;
+    const {url, key} = this.cfg(); if (!url || !key) return null;
+    if (!window.supabase) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'lib/supabase.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
+    return this.sb = window.supabase.createClient(url, key);
+  },
   async start() {
     try { this.queue = JSON.parse(localStorage.getItem('agri.queue')) || {}; } catch {}
     const {url, key} = this.cfg();
     if (!url || !key) { this.status('מקומי', 'off'); return; }
     try {
-      if (!window.supabase) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'lib/supabase.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
-      this.sb = window.supabase.createClient(url, key);
+      await this.client();
       await this.pull();
       await this.flush();
       this.sb.channel('items').on('postgres_changes', {event: '*', schema: 'public', table: 'items'}, p => {
@@ -289,6 +294,11 @@ addEventListener('hashchange', () => { menu(false); render(true); });
 
 const UI = { filter: {}, q: {}, calMonth: null, map: null };
 function render(nav) {
+  if (Auth.need()) {
+    document.body.classList.add('locked'); $('.fab')?.remove(); $('#pageTitle').textContent = 'ניהול ריסוס';
+    const v = $('#view'); v.className = ''; v.onclick = null; VIEWS.gate(v); return;
+  }
+  document.body.classList.remove('locked');
   const r = route();
   if (r === 'map' && !nav && UI.map) { MapV.refresh(); return; } // keep map state on data change
   if (!$('#modal').hidden && !nav) { render.pending = true; badges(); return; }
@@ -310,13 +320,15 @@ function badges() {
     tasks: DB.list('tasks').filter(t => !['הושלמה','בוטלה'].includes(t.status) && t.due && t.due < today()).length,
     closes: dueReminders().length,
     airspace: airOn().length,
+    users: Auth.manager() ? Auth.list.filter(m => !m.approved).length : 0,
     materials: DB.list('materials').filter(m => { const r = remaining(m); return r != null && m.minStock !== '' && m.minStock != null && r < +m.minStock; }).length,
   };
   document.querySelectorAll('.bdg[data-b]').forEach(b => { const k = b.dataset.b;
     if (k === 'check') { b.textContent = ''; b.classList.toggle('dot', !!me() && !doneCheck(me())); return; }
     b.textContent = n[k] || ''; });
   document.querySelector('.inst-link').hidden = Inst.standalone();
-  $('#whoami').textContent = me() ? (I18N.lang === 'en' ? 'Signed in as ' : 'מחובר כ') + me() : 'פרדסים · רחפנים';
+  document.querySelector('.users-link').hidden = !Auth.manager();
+  $('#whoami').textContent = Auth.member?.approved ? (I18N.lang === 'en' ? 'Signed in as ' : 'מחובר כ') + Auth.member.username : me() ? (I18N.lang === 'en' ? 'Signed in as ' : 'מחובר כ') + me() : 'פרדסים · רחפנים';
 }
 const fab = (label, fn) => { const b = document.createElement('button'); b.className = 'fab'; b.type = 'button'; b.innerHTML = ic('plus') + esc(label); b.onclick = fn; document.body.append(b); };
 
@@ -494,7 +506,7 @@ alter publication supabase_realtime add table items;`;
       <span class="muted">${Object.values(DB.data).reduce((s, k) => s + Object.keys(k).length, 0)} רשומות</span></div>
     <h2 style="margin-top:22px">התקנה בטלפון</h2>
     <div class="card"><p style="margin:0">אייפון: Safari ← שיתוף ← "הוסף למסך הבית". אנדרואיד: Chrome ← ⋮ ← "התקן אפליקציה". האפליקציה תיפתח במסך מלא ותעבוד גם בלי קליטה.</p></div>`;
-  $('#sbSave').onclick = () => { localStorage.setItem('agri.cfg', JSON.stringify({url: $('#sbUrl').value.trim(), key: $('#sbKey').value.trim()})); Sync.start().then(() => { toast(Sync.sb ? 'מחובר' : 'לא הצליח להתחבר'); render(); }); };
+  $('#sbSave').onclick = () => { Sync.sb = null; localStorage.setItem('agri.cfg', JSON.stringify({url: $('#sbUrl').value.trim(), key: $('#sbKey').value.trim()})); Sync.start().then(() => { toast(Sync.sb ? 'מחובר' : 'לא הצליח להתחבר'); render(); }); };
   $('#sbOff').onclick = () => { localStorage.removeItem('agri.cfg'); location.reload(); };
   $('#bkOut').onclick = () => download(`${I18N.t('גיבוי')}-${today()}.json`, JSON.stringify(DB.data), 'application/json');
   $('#bkIn').onchange = async e => {
@@ -1093,9 +1105,9 @@ VIEWS.check = v => {
       <div style="font-size:28px;font-weight:800;line-height:1.1">${done ? `✓ ${esc(who)} מוכן ליציאה` : 'בדיקה לפני יציאה ליום עבודה'}</div>
       ${done ? `<div>הבדיקה הושלמה ב-${esc(done.at)}</div>` : `<div class="bar"><i style="width:${items.length ? Object.values(tk).filter(Boolean).length / items.length * 100 : 0}%"></i></div>`}</div>
     ${notesCard()}
-    <div class="card" style="margin-bottom:12px"><div class="lbl" style="margin-bottom:8px">מי אני (במכשיר הזה)</div>
+    ${Auth.member?.approved ? '' : `<div class="card" style="margin-bottom:12px"><div class="lbl" style="margin-bottom:8px">מי אני (במכשיר הזה)</div>
       <div class="row picks">${workers.map(w => `<button type="button" class="tog ${w === who ? 'on' : ''}" data-me="${esc(w)}">${esc(w)}</button>`).join('')}</div>
-      ${workers.length ? '' : '<div class="muted">קודם מוסיפים עובדים במסך "עובדים ושעות"</div>'}</div>
+      ${workers.length ? '' : '<div class="muted">קודם מוסיפים עובדים במסך "עובדים ושעות"</div>'}</div>`}
     ${done ? '' : `<div class="checklist">${items.map((t, i) => `<button type="button" class="ck ${tk[i] ? 'on' : ''}" data-i="${i}"><span class="box">${tk[i] ? '✓' : ''}</span>${esc(t)}</button>`).join('')}</div>
       <label class="chk" style="margin:12px 0"><input type="checkbox" id="clockIn" checked> לרשום גם כניסה לשעון נוכחות</label>
       <div class="row"><button class="btn pri" id="goBtn" ${all && who ? '' : 'disabled'} style="flex:1;min-height:56px;font-size:18px">${who ? (all ? 'יוצאים לעבודה' : `נשארו ${items.filter((_, i) => !tk[i]).length} פריטים לסמן`) : 'בחרו מי אתם'}</button></div>`}
@@ -1410,21 +1422,23 @@ const Push = {
       this.save(s); localStorage.setItem('agri.push', 'on'); vib(); toast('התראות הופעלו'); render();
     } catch (e) { console.error(e); toast('לא הצלחנו להפעיל התראות'); }
   },
-  save(s) { const j = s.toJSON(); DB.put('push', {id: this.id(j.endpoint), worker: me(), sub: j, lang: I18N.lang, device: navigator.userAgent.slice(0, 90)}, true); },
+  save(s) { const j = s.toJSON(); DB.put('push', {id: this.id(j.endpoint), worker: me(), uid: Auth.member?.id || '', sub: j, lang: I18N.lang, device: navigator.userAgent.slice(0, 90)}, true); },
   async refresh() { // keep the server record in step with who uses this phone and its language
     if (!this.on() || !('serviceWorker' in navigator)) return;
     try { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
       if (!s) { localStorage.removeItem('agri.push'); return; }
       const rec = DB.get('push', this.id(s.endpoint)); if (!rec || rec.deleted || rec.worker !== me() || rec.lang !== I18N.lang) this.save(s); } catch {}
   },
-  async disable() {
+  async disable(quiet) {
     try { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
       if (s) { const id = this.id(s.endpoint); await s.unsubscribe(); if (DB.get('push', id)) DB.del('push', id); } } catch {}
-    localStorage.removeItem('agri.push'); toast('התראות כובו'); render();
+    localStorage.removeItem('agri.push'); if (!quiet) { toast('התראות כובו'); render(); }
   },
   async call(body) {
     const {url, key} = Sync.cfg();
-    const r = await fetch(url + '/functions/v1/notify', {method: 'POST', headers: {'Content-Type': 'application/json', apikey: key}, body: JSON.stringify(body)});
+    const h = {'Content-Type': 'application/json', apikey: key};
+    try { const {data} = await Sync.sb.auth.getSession(); if (data.session) h.Authorization = 'Bearer ' + data.session.access_token; } catch {}
+    const r = await fetch(url + '/functions/v1/notify', {method: 'POST', headers: h, body: JSON.stringify(body)});
     if (!r.ok) throw new Error('HTTP ' + r.status); return r.json();
   },
   report(r) {
@@ -1465,6 +1479,161 @@ function miniMap(fs, air) {
   for (const f of fs) if (f.geo) { const c = STATUS_COLOR[f.status]; L.geoJSON(f.geo, {interactive: false, style: {color: c, weight: 2, fillColor: c, fillOpacity: f.status === 'בוצע' ? .55 : .3}, pointToLayer: (_, ll) => L.circleMarker(ll, {radius: 6, color: c})}).addTo(g); }
   if (g.getLayers().length) m.fitBounds(g.getBounds(), {padding: [14, 14], maxZoom: 16}); else m.setView([32.18, 34.92], 11);
 }
+
+/* ================= users: login, manager approval ================= */
+const Auth = {
+  state: 'boot', member: null, list: [], err: '',
+  // Supabase needs an email: the username is encoded into a private address that never receives mail
+  email(u) {
+    const b = new TextEncoder().encode(u.trim().replace(/\s+/g, ' ').toLowerCase()), A = 'abcdefghijklmnopqrstuvwxyz234567';
+    let bits = 0, val = 0, out = '';
+    for (const x of b) { val = (val << 8) | x; bits += 8; while (bits >= 5) { out += A[(val >>> (bits - 5)) & 31]; bits -= 5; } val &= 255; }
+    if (bits > 0) out += A[(val << (5 - bits)) & 31];
+    return 'u' + out + '@example.com';
+  },
+  need: () => !!Sync.cfg().url && Auth.state !== 'ok',
+  manager: () => Auth.member?.approved && Auth.member.role === 'manager',
+  cache(m) {
+    this.member = m;
+    try { m ? localStorage.setItem('agri.member', JSON.stringify(m)) : localStorage.removeItem('agri.member'); if (m?.approved) localStorage.setItem('agri.me', m.worker || m.username); } catch {}
+  },
+  async boot() {
+    if (!Sync.cfg().url) { this.state = 'ok'; return true; }
+    let cached; try { cached = JSON.parse(localStorage.getItem('agri.member')); } catch {}
+    try {
+      const sb = await Sync.client();
+      if (navigator.onLine) { // login turns on only once the server has the users table (supabase/users.sql)
+        const {error} = await sb.from('members').select('id').limit(1);
+        const missing = error && /does not exist|schema cache|PGRST205|42P01/i.test(`${error.code} ${error.message}`);
+        try { missing ? localStorage.setItem('agri.legacy', '1') : localStorage.removeItem('agri.legacy'); } catch {}
+        if (missing) { this.state = 'ok'; return true; }
+      } else if (localStorage.getItem('agri.legacy')) { this.state = 'ok'; return true; }
+      const {data: {session}} = await sb.auth.getSession();
+      if (!session) { this.cache(null); this.state = 'login'; return false; }
+      if (!navigator.onLine && cached?.approved && cached.id === session.user.id) { this.member = cached; this.state = 'ok'; return true; }
+      return await this.load(session.user);
+    } catch (e) {
+      console.error(e);
+      if (cached?.approved) { this.member = cached; this.state = 'ok'; return true; } // offline: last known approval
+      this.state = 'login'; this.err = 'אין חיבור לשרת'; return false;
+    }
+  },
+  async load(user) {
+    const sb = Sync.sb;
+    let {data: m, error} = await sb.from('members').select('*').eq('id', user.id).maybeSingle();
+    if (error) throw error;
+    if (!m) { const r = await sb.rpc('register_member', {p_username: user.user_metadata?.username || 'משתמש'}); if (r.error) throw r.error; m = r.data; }
+    this.cache(m); this.state = m.approved ? 'ok' : 'pending'; this.err = '';
+    return m.approved;
+  },
+  async login(u, p) {
+    const sb = await Sync.client();
+    const {data, error} = await sb.auth.signInWithPassword({email: this.email(u), password: p});
+    if (error) throw new Error(/invalid/i.test(error.message) ? 'שם משתמש או סיסמה שגויים' : error.message);
+    return this.load(data.user);
+  },
+  async signup(u, p) {
+    const sb = await Sync.client();
+    const {data, error} = await sb.auth.signUp({email: this.email(u), password: p, options: {data: {username: u.trim().replace(/\s+/g, ' ')}}});
+    if (error) throw new Error(/already/i.test(error.message) ? 'שם המשתמש תפוס' : /password/i.test(error.message) ? 'סיסמה של 6 תווים לפחות' : error.message);
+    if (!data.session) throw new Error('ההרשמה דורשת אישור מייל. צריך לכבות את Confirm email ב-Supabase');
+    return this.load(data.user);
+  },
+  async logout() {
+    if (Push.on()) await Push.disable(true);
+    await Sync.flush().catch(() => {});
+    await Sync.sb?.auth.signOut().catch(() => {});
+    this.cache(null); try { localStorage.removeItem('agri.me'); } catch {}
+    location.hash = 'home'; location.reload();
+  },
+  async refreshList() {
+    if (!this.manager() || !Sync.sb) return;
+    const {data, error} = await Sync.sb.from('members').select('*').order('created_at');
+    if (!error) { this.list = data; badges(); if (route() === 'users') render(); }
+  },
+  async setMember(id, patch) {
+    const {error} = await Sync.sb.from('members').update(patch).eq('id', id);
+    if (error) { toast('שגיאה: ' + error.message); return false; }
+    await this.refreshList(); return true;
+  }
+};
+
+VIEWS.gate = v => {
+  const st = Auth.state, mode = UI.authMode || 'login';
+  const logo = '<img src="icon.svg" width="72" height="72" alt="">';
+  if (st === 'boot') { v.innerHTML = `<div class="gatewrap"><div class="gbox">${logo}<div class="muted">טוען…</div></div></div>`; return; }
+  if (st === 'pending') {
+    v.innerHTML = `<div class="gatewrap"><div class="gbox card">${logo}<h2>ממתין לאישור</h2>
+      <p>שלום <b>${esc(Auth.member?.username || '')}</b>, המשתמש נוצר. מנהל צריך לאשר אותו, ואז אפשר להתחיל לעבוד.</p>
+      <button class="btn pri" type="button" data-recheck>בדיקה שוב</button><button class="btn" type="button" data-logout>יציאה</button></div></div>`;
+    v.onclick = async e => {
+      if (e.target.closest('[data-logout]')) Auth.logout();
+      if (e.target.closest('[data-recheck]')) { if (await Auth.boot()) afterLogin(); else { render(); toast('עדיין ממתין לאישור'); } }
+    };
+    return;
+  }
+  v.innerHTML = `<div class="gatewrap"><form class="gbox card" id="authF" novalidate>${logo}<h2>ניהול ריסוס</h2>
+    <div class="filters">${[['login', 'כניסה'], ['signup', 'משתמש חדש']].map(([k, l]) => `<button type="button" data-am="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <label>שם משתמש<input name="u" autocomplete="username" maxlength="16" value="${esc(UI.authU || '')}" autocapitalize="none"></label>
+    <label>סיסמה<input name="p" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}"></label>
+    ${mode === 'signup' ? '<label>סיסמה שוב<input name="p2" type="password" autocomplete="new-password"></label><div class="muted">השם יופיע לכל הצוות. אחרי ההרשמה מנהל צריך לאשר.</div>' : '<div class="muted">שכחת סיסמה? מנהל יכול לאפס אותה.</div>'}
+    ${Auth.err ? `<div class="donebar warn">${esc(Auth.err)}</div>` : ''}
+    <button class="btn pri" type="submit">${mode === 'login' ? 'כניסה' : 'יצירת משתמש'}</button></form></div>`;
+  const f = $('#authF');
+  f.onclick = e => { const b = e.target.closest('[data-am]'); if (b) { UI.authMode = b.dataset.am; UI.authU = f.u.value; Auth.err = ''; render(); } };
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const u = f.u.value.trim(), p = f.p.value; UI.authU = u;
+    const fail = m => { Auth.err = m; render(); };
+    if (u.length < 2) return fail('שם משתמש של 2 תווים לפחות');
+    if (p.length < 6) return fail('סיסמה של 6 תווים לפחות');
+    if (mode === 'signup' && p !== f.p2.value) return fail('הסיסמאות לא זהות');
+    const btn = f.querySelector('[type=submit]'); btn.disabled = true; btn.textContent = '…';
+    try { const ok = await (mode === 'login' ? Auth.login(u, p) : Auth.signup(u, p)); if (ok) afterLogin(); else render(); }
+    catch (err) { fail(err.message); }
+  };
+  setTimeout(() => f.u.value ? f.p.focus() : f.u.focus(), 50);
+};
+
+ROUTES.users = 'משתמשים';
+VIEWS.users = v => {
+  if (!Auth.manager()) { v.innerHTML = `<div class="empty">${ic('users')}<b>רק מנהל יכול לנהל משתמשים</b></div>`; return; }
+  const ms = Auth.list, pending = ms.filter(m => !m.approved), active = ms.filter(m => m.approved), workers = workerOpts();
+  v.innerHTML = `<div class="head"><h2>משתמשים</h2><button class="btn sm" data-reload>רענון</button></div>
+    ${pending.length ? `<div class="sec"><h3>ממתינים לאישור</h3></div><div class="grid">${pending.map(m => { const def = workers.includes(m.username) ? m.username : '__new'; return `<div class="card" data-uid="${esc(m.id)}">
+      <h3>${esc(m.username)}</h3><div class="muted">נרשם ${esc(fmtRel(m.created_at.slice(0, 10)))}</div>
+      <label>מי זה בצוות<select data-wk>${workers.map(w => `<option value="${esc(w)}" ${w === def ? 'selected' : ''}>${esc(w)}</option>`).join('')}<option value="__new" ${def === '__new' ? 'selected' : ''}>עובד חדש: ${esc(m.username)}</option></select></label>
+      <div class="row" style="margin-top:8px"><button class="btn pri" data-ok>${ic('check')}אישור</button><button class="btn danger" data-del>דחייה</button></div></div>`; }).join('')}</div>` : ''}
+    <div class="sec"><h3>משתמשים פעילים</h3></div>
+    <div class="card"><ul class="plain users">${active.map(m => `<li data-uid="${esc(m.id)}"><span class="sp"><b>${esc(m.username)}</b>${m.worker && m.worker !== m.username ? ` <span class="muted">· ${esc(m.worker)}</span>` : ''}</span>${m.role === 'manager' ? chip('מנהל', 's-info') : ''}
+      ${m.id === Auth.member.id ? '<span class="muted">(אני)</span>' : `<button class="btn sm" data-role>${m.role === 'manager' ? 'הסרת ניהול' : 'הפוך למנהל'}</button><button class="btn sm" data-reset>איפוס סיסמה</button><button class="btn sm danger" data-del>הסרה</button>`}</li>`).join('') || '<li class="muted">אין</li>'}</ul></div>
+    <p class="muted">משתמש חדש נרשם בעצמו במסך הכניסה, ואז מופיע כאן לאישור.</p>`;
+  v.onclick = e => {
+    const t = e.target.closest('button'); if (!t) return;
+    if ('reload' in t.dataset) return Auth.refreshList().then(() => toast('עודכן'));
+    const id = t.closest('[data-uid]')?.dataset.uid, m = ms.find(x => x.id === id); if (!m) return;
+    if ('ok' in t.dataset) {
+      let w = t.closest('[data-uid]').querySelector('[data-wk]').value; if (w === '__new') w = m.username;
+      if (!workerOpts().includes(w)) DB.put('workers', {name: w}, true);
+      Auth.setMember(id, {approved: true, worker: w}).then(ok => ok && toast(`${m.username} אושר`));
+    }
+    else if ('del' in t.dataset) confirmBox(`להסיר את ${m.username}? הוא לא יוכל להיכנס יותר.`, async () => { const {error} = await Sync.sb.from('members').delete().eq('id', id); if (error) toast('שגיאה: ' + error.message); else { toast('הוסר'); Auth.refreshList(); } });
+    else if ('role' in t.dataset) Auth.setMember(id, {role: m.role === 'manager' ? 'member' : 'manager'}).then(ok => ok && toast('עודכן'));
+    else if ('reset' in t.dataset) {
+      const box = $('#modalBox');
+      box.innerHTML = `<h2>איפוס סיסמה · ${esc(m.username)}</h2><label>סיסמה חדשה<input name="np" autocomplete="off" minlength="6"></label><div class="muted">שלחו לו את הסיסמה החדשה. אפשר להחליף אותה אחר כך.</div>
+        <div class="row"><button class="btn pri" type="submit">שמירה</button></div>`;
+      box.onsubmit = async ev => { ev.preventDefault(); const np = box.np.value.trim(); if (np.length < 6) return toast('סיסמה של 6 תווים לפחות');
+        try { await Push.call({action: 'reset', user_id: id, password: np}); closeModal(true); toast('הסיסמה עודכנה'); } catch { toast('לא הצליח. צריך את פונקציית השרת notify'); } };
+      $('#modal').hidden = false;
+    }
+  };
+  if (!ms.length) Auth.refreshList();
+};
+const accountCard = () => !Auth.member ? '' : `<div class="card" id="acctCard" style="margin-bottom:16px"><div class="row"><span class="ico-av">${esc((Auth.member.username || '?').slice(0, 1))}</span>
+  <div class="sp"><b>${esc(Auth.member.username)}</b><div class="muted">${Auth.member.role === 'manager' ? 'מנהל' : 'משתמש'}${Auth.member.worker ? ' · ' + esc(Auth.member.worker) : ''}</div></div>
+  ${Auth.manager() ? '<a class="btn sm" href="#users">משתמשים</a>' : ''}<button type="button" class="btn sm" data-logout>יציאה</button></div></div>`;
+{ const set = VIEWS.settings; VIEWS.settings = v => { set(v); v.insertAdjacentHTML('afterbegin', accountCard()); $('#acctCard')?.addEventListener('click', e => { if (e.target.closest('[data-logout]')) confirmBox('לצאת מהמשתמש במכשיר הזה?', () => Auth.logout(), {yes: 'יציאה'}); }); }; }
 
 /* ================= today ================= */
 const WIND = {go: 12, warn: 18}; // km/h, sustained wind limits for drone spraying
@@ -1651,9 +1820,22 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   if (a) { history.replaceState(null, '', location.pathname + location.hash); setTimeout(() => a === 'spray' ? openSpray() : a === 'fault' ? openFault() : 0, 300); } }
 
 /* ================= go ================= */
-if (needCheck() && route() !== 'check') location.hash = 'check';
+function afterLogin() {
+  Auth.state = 'ok';
+  Sync.start().then(() => {
+    Push.refresh();
+    if (Auth.member && me() && !workerOpts().includes(me())) DB.put('workers', {name: me()}, true);
+    Auth.refreshList();
+  });
+  if (needCheck() && route() !== 'check') location.hash = 'check';
+  render(true);
+}
 render(true);
-Sync.start().then(() => Push.refresh());
-document.addEventListener('visibilitychange', () => { if (!document.hidden && needCheck() && route() !== 'check') location.hash = 'check'; });
+Auth.boot().then(ok => ok ? afterLogin() : render(true));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (Auth.state === 'pending') Auth.boot().then(ok => ok ? afterLogin() : render());
+  else if (!Auth.need()) { Auth.refreshList(); if (needCheck() && route() !== 'check') location.hash = 'check'; }
+});
 
 }
