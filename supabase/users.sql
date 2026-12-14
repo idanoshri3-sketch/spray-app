@@ -66,3 +66,6 @@ drop policy if exists "members" on public.items;
 create policy "members" on public.items for all to authenticated using (is_member()) with check (is_member());
 revoke all on public.items from anon;
 grant select, insert, update, delete on public.items to authenticated;
+
+-- the server function (notify) reads and writes with the service role
+grant select, insert, update, delete on public.items, public.members to service_role;
