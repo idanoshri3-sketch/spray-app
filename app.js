@@ -1,0 +1,1094 @@
+'use strict';
+{
+/* ================= utils ================= */
+const $ = (s, el = document) => el.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => ymd(new Date());
+const parseD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const fmtD = s => s ? parseD(s).toLocaleDateString('he-IL', {day:'numeric', month:'numeric', year:'2-digit'}) : '';
+const fmtN = (n, d = 1) => (Math.round(n * 10 ** d) / 10 ** d).toLocaleString('he-IL');
+const nowHM = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const weekStart = (d = new Date()) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - x.getDay()); return x; }; // Sunday
+const hmToMin = s => { if (!s) return null; const [h, m] = s.split(':').map(Number); return h * 60 + m; };
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 2500); }
+function download(name, text, type = 'text/plain') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type}));
+  a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ================= data store ================= */
+const KEY = 'agri.v1';
+const DB = {
+  data: {},
+  load() { try { this.data = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { this.data = {}; } },
+  save() { try { localStorage.setItem(KEY, JSON.stringify(this.data)); } catch (e) { toast('האחסון במכשיר מלא'); } },
+  list(kind) { return Object.values(this.data[kind] || {}).filter(r => !r.deleted); },
+  get(kind, id) { return this.data[kind]?.[id]; },
+  put(kind, rec, silent) {
+    rec.id ||= uid();
+    rec.created_at ||= new Date().toISOString();
+    rec.updated_at = new Date().toISOString();
+    (this.data[kind] ||= {})[rec.id] = rec;
+    this.save(); Sync.push(kind, rec);
+    if (!silent) render();
+    return rec;
+  },
+  putMany(kind, recs) { for (const r of recs) this.put(kind, r, true); render(); },
+  del(kind, id) { const r = this.get(kind, id); if (r) { r.deleted = true; this.put(kind, r); } },
+  merge(kind, rec) { // from server
+    const cur = this.data[kind]?.[rec.id];
+    if (cur && cur.updated_at >= rec.updated_at) return false;
+    (this.data[kind] ||= {})[rec.id] = rec; return true;
+  }
+};
+
+/* ================= sync (Supabase) ================= */
+const Sync = {
+  sb: null, queue: {},
+  cfg() {
+    let c = {}; try { c = JSON.parse(localStorage.getItem('agri.cfg')) || {}; } catch {}
+    return { url: c.url || window.APP_CONFIG?.supabaseUrl || '', key: c.key || window.APP_CONFIG?.supabaseKey || '' };
+  },
+  status(txt, cls) { const s = $('#sync'); s.textContent = txt; s.className = 'sync ' + cls; },
+  async start() {
+    try { this.queue = JSON.parse(localStorage.getItem('agri.queue')) || {}; } catch {}
+    const {url, key} = this.cfg();
+    if (!url || !key) { this.status('מקומי', 'off'); return; }
+    try {
+      if (!window.supabase) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'lib/supabase.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
+      this.sb = window.supabase.createClient(url, key);
+      await this.pull();
+      await this.flush();
+      this.sb.channel('items').on('postgres_changes', {event: '*', schema: 'public', table: 'items'}, p => {
+        const r = p.new; if (r && r.data && DB.merge(r.kind, r.data)) { DB.save(); render(); }
+      }).subscribe();
+      this.status('מחובר', 'on');
+    } catch (e) { console.error(e); this.status('שגיאת חיבור', 'err'); }
+  },
+  async pull() {
+    let from = 0, changed = false;
+    for (;;) {
+      const {data, error} = await this.sb.from('items').select('kind,data').range(from, from + 999);
+      if (error) throw error;
+      for (const r of data) changed = DB.merge(r.kind, r.data) || changed;
+      if (data.length < 1000) break; from += 1000;
+    }
+    if (changed) { DB.save(); render(); }
+  },
+  push(kind, rec) {
+    this.queue[kind + ':' + rec.id] = {kind, id: rec.id};
+    try { localStorage.setItem('agri.queue', JSON.stringify(this.queue)); } catch {}
+    clearTimeout(this.t); this.t = setTimeout(() => this.flush(), 400);
+  },
+  async flush() {
+    if (!this.sb || !navigator.onLine) return;
+    const keys = Object.keys(this.queue); if (!keys.length) return;
+    const rows = keys.map(k => { const {kind, id} = this.queue[k]; const d = DB.get(kind, id); return d && {id: kind + ':' + id, kind, data: d, updated_at: d.updated_at}; }).filter(Boolean);
+    const {error} = await this.sb.from('items').upsert(rows);
+    if (error) { console.error(error); this.status('לא מסונכרן', 'err'); return; }
+    keys.forEach(k => delete this.queue[k]);
+    localStorage.setItem('agri.queue', JSON.stringify(this.queue));
+    this.status('מחובר', 'on');
+  }
+};
+addEventListener('online', () => Sync.flush());
+
+/* ================= schemas ================= */
+const STATUS_CLS = {
+  'פתוחה':'s-wait','בביצוע':'s-info','הושלמה':'s-done','בוטלה':'s-bad',
+  'חדשה':'s-wait','אושרה':'s-info','שובצה':'s-info','בוצעה':'s-done',
+  'תקין':'s-ok','דורש טיפול':'s-warn','בתיקון':'s-warn','לא תקין':'s-bad'
+};
+const workerOpts = () => DB.list('workers').map(w => w.name);
+const SCHEMAS = {
+  tasks: { one: 'משימה', title: 'משימות', statusKey: 'status',
+    fields: [
+      {k:'title', l:'מה צריך לעשות', t:'text', req:1},
+      {k:'status', l:'סטטוס', t:'select', o:['פתוחה','בביצוע','הושלמה','בוטלה'], d:'פתוחה'},
+      {k:'priority', l:'עדיפות', t:'select', o:['רגילה','גבוהה','דחופה'], d:'רגילה'},
+      {k:'assignee', l:'אחראי', t:'select', o: workerOpts, blank:1},
+      {k:'due', l:'תאריך יעד', t:'date'},
+      {k:'equipment', l:'ציוד קשור', t:'select', o: () => DB.list('equipment').map(e => e.name), blank:1},
+      {k:'notes', l:'הערות', t:'textarea'}
+    ] },
+  requests: { one: 'בקשה', title: 'בקשות לקוחות', statusKey: 'status',
+    fields: [
+      {k:'grower', l:'מגדל / לקוח', t:'text', req:1},
+      {k:'phone', l:'טלפון', t:'tel'},
+      {k:'place', l:'מיקום / חלקה', t:'text'},
+      {k:'dunam', l:'דונם', t:'number'},
+      {k:'date', l:'תאריך מבוקש', t:'date'},
+      {k:'material', l:'חומר ריסוס', t:'text'},
+      {k:'status', l:'סטטוס', t:'select', o:['חדשה','אושרה','שובצה','בוצעה','בוטלה'], d:'חדשה'},
+      {k:'notes', l:'הערות', t:'textarea'}
+    ] },
+  events: { one: 'אירוע', title: 'יומן',
+    fields: [
+      {k:'title', l:'כותרת', t:'text', req:1},
+      {k:'date', l:'תאריך', t:'date', req:1},
+      {k:'time', l:'שעה', t:'time'},
+      {k:'type', l:'סוג', t:'select', o:['עבודת ריסוס','פגישה','תחזוקה','חופש/היעדרות','אחר'], d:'עבודת ריסוס'},
+      {k:'who', l:'משתתפים', t:'text'},
+      {k:'notes', l:'הערות', t:'textarea'}
+    ] },
+  equipment: { one: 'פריט ציוד', title: 'ציוד ורחפנים', statusKey: 'status',
+    fields: [
+      {k:'name', l:'שם', t:'text', req:1},
+      {k:'type', l:'סוג', t:'select', o:['רחפן','סוללה','מטען','גנרטור','מיכל/משאבה','רכב','שלט/בקר','טאבלט','אחר'], d:'רחפן'},
+      {k:'model', l:'דגם', t:'text'},
+      {k:'serial', l:'מספר סידורי', t:'text'},
+      {k:'pair', l:'זוג (רחפן ↔ שלט)', t:'select', o: () => DB.list('equipment').filter(e => ['רחפן','שלט/בקר'].includes(e.type)).map(e => e.name), blank:1},
+      {k:'status', l:'מצב', t:'select', o:['תקין','דורש טיפול','בתיקון','לא תקין'], d:'תקין'},
+      {k:'hours', l:'שעות טיסה / מחזורי טעינה', t:'number'},
+      {k:'lastService', l:'טיפול אחרון', t:'date'},
+      {k:'nextService', l:'טיפול הבא', t:'date'},
+      {k:'notes', l:'הערות', t:'textarea'}
+    ] },
+  workers: { one: 'עובד', title: 'עובדים',
+    fields: [
+      {k:'name', l:'שם', t:'text', req:1},
+      {k:'role', l:'תפקיד', t:'select', o:['בעלים','מתכלל עבודה','מתאמת','מטיס','שותף','אחר'], d:'מטיס'},
+      {k:'phone', l:'טלפון', t:'tel'},
+      {k:'rate', l:'תעריף לשעה (₪)', t:'number'},
+      {k:'notes', l:'הערות', t:'textarea'}
+    ] },
+  hours: { one: 'דיווח שעות', title: 'שעות',
+    fields: [
+      {k:'worker', l:'עובד', t:'select', o: workerOpts, req:1},
+      {k:'date', l:'תאריך', t:'date', req:1, d: today},
+      {k:'start', l:'התחלה', t:'time'},
+      {k:'end', l:'סיום', t:'time'},
+      {k:'brk', l:'הפסקה (דקות)', t:'number'},
+      {k:'dunam', l:'דונם שרוססו', t:'number'},
+      {k:'notes', l:'הערות', t:'textarea'}
+    ] },
+  fields: { one: 'חלקה', title: 'חלקה',
+    fields: [
+      {k:'name', l:'שם החלקה', t:'text'},
+      {k:'status', l:'סטטוס', t:'select', o:['ממתין','בוצע','חלקי','נדחה'], d:'ממתין'},
+      {k:'group', l:'קבוצה ידנית', t:'text', list:'grpList'},
+      {k:'day', l:'יום עבודה', t:'date'},
+      {k:'grower', l:'מגדל', t:'text'},
+      {k:'notes', l:'הערות', t:'textarea'}
+    ] }
+};
+const hoursOf = h => { const s = hmToMin(h.start), e = hmToMin(h.end); if (s == null || e == null) return 0; return Math.max(0, (e - s + (e < s ? 1440 : 0) - (+h.brk || 0)) / 60); };
+
+/* ================= generic form ================= */
+function openForm(kind, rec = {}, onSave) {
+  const S = SCHEMAS[kind]; const isNew = !rec.id;
+  const box = $('#modalBox');
+  const input = f => {
+    const v = rec[f.k] ?? (isNew ? (typeof f.d === 'function' ? f.d() : f.d) : '') ?? '';
+    const req = f.req ? 'required' : '';
+    if (f.t === 'select') {
+      const opts = typeof f.o === 'function' ? f.o() : f.o;
+      if (v && !opts.includes(v)) opts.push(v);
+      return `<select name="${f.k}" ${req}>${f.blank || !v ? '<option value="">—</option>' : ''}${opts.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    }
+    if (f.t === 'textarea') return `<textarea name="${f.k}">${esc(v)}</textarea>`;
+    return `<input name="${f.k}" type="${f.t}" value="${esc(v)}" ${req} ${f.t === 'number' ? 'step="any" inputmode="decimal"' : ''} ${f.list ? `list="${f.list}"` : ''}>`;
+  };
+  const groups = [...new Set(DB.list('fields').map(f => f.group).filter(Boolean))];
+  box.innerHTML = `<h2>${isNew ? 'הוספת ' : 'עריכת '}${S.one}</h2>
+    <datalist id="grpList">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+    ${S.fields.map(f => `<label>${f.l}${f.req ? ' *' : ''}${input(f)}</label>`).join('')}
+    <div class="row">
+      <button class="btn pri" type="submit">שמירה</button>
+      <button class="btn" type="button" data-x="cancel">ביטול</button>
+      <span class="sp"></span>
+      ${isNew ? '' : '<button class="btn danger" type="button" data-x="del">מחיקה</button>'}
+    </div>`;
+  box.onsubmit = e => {
+    e.preventDefault();
+    const fd = new FormData(box);
+    for (const f of S.fields) if (f.req && !fd.get(f.k)) { toast('חסר: ' + f.l); return; }
+    const out = {...rec};
+    for (const f of S.fields) { let v = fd.get(f.k); if (f.t === 'number') v = v === '' ? '' : +v; out[f.k] = v; }
+    closeModal(); const saved = DB.put(kind, out); onSave?.(saved); toast('נשמר');
+  };
+  box.onclick = e => {
+    const x = e.target.dataset.x;
+    if (x === 'cancel') closeModal();
+    if (x === 'del') confirmBox('למחוק את ה' + S.one + '?', () => { DB.del(kind, rec.id); toast('נמחק'); });
+  };
+  $('#modal').hidden = false;
+  setTimeout(() => box.querySelector('input,select,textarea')?.focus(), 50);
+}
+function closeModal() { $('#modal').hidden = true; $('#modalBox').innerHTML = ''; }
+function confirmBox(msg, yes) {
+  const box = $('#modalBox');
+  box.innerHTML = `<h2>${esc(msg)}</h2><div class="row"><button class="btn pri" type="button" data-y>כן</button><button class="btn" type="button" data-n>לא</button></div>`;
+  box.onsubmit = e => e.preventDefault();
+  box.onclick = e => { if (e.target.dataset.y !== undefined) { closeModal(); yes(); } else if (e.target.dataset.n !== undefined) closeModal(); };
+  $('#modal').hidden = false;
+}
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); menu(false); } });
+
+/* ================= menu & routing ================= */
+const ROUTES = { check:'בדיקה לפני יציאה', home:'בית', map:'מפה שבועית', tasks:'משימות', requests:'בקשות לקוחות', calendar:'יומן', sprays:'יומן ריסוס', materials:'חומרים ומלאי', equipment:'ציוד ורחפנים', faults:'תקלות', hours:'עובדים ושעות', settings:'הגדרות וסנכרון' };
+function menu(open) {
+  $('#drawer').classList.toggle('open', open); $('#scrim').hidden = !open;
+  $('#drawer').setAttribute('aria-hidden', !open);
+}
+$('#menuBtn').onclick = () => menu(true);
+const setTheme = t => { document.documentElement.dataset.theme = t; try { localStorage.setItem('agri.theme', t); } catch {} $('#themeBtn').textContent = t === 'dark' ? '☀' : '☾'; $('meta[name=theme-color]').content = t === 'dark' ? '#000000' : '#15803d'; };
+setTheme((() => { try { return localStorage.getItem('agri.theme'); } catch {} })() || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+$('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+$('#scrim').onclick = () => menu(false);
+$('#drawer').addEventListener('click', e => { if (e.target.closest('a')) menu(false); });
+const route = () => (location.hash.slice(1) in ROUTES ? location.hash.slice(1) : 'home');
+addEventListener('hashchange', () => { menu(false); render(true); });
+
+const UI = { filter: {}, q: {}, calMonth: null, map: null };
+function render(nav) {
+  const r = route();
+  if (r === 'map' && !nav && UI.map) { MapV.refresh(); return; } // keep map state on data change
+  if (!$('#modal').hidden && !nav) return;
+  $('#pageTitle').textContent = ROUTES[r];
+  document.querySelectorAll('#drawer a').forEach(a => a.classList.toggle('on', a.dataset.r === r));
+  const v = $('#view'); v.className = r === 'map' ? 'full' : '';
+  if (r !== 'map' && UI.map) { UI.map.remove(); UI.map = null; }
+  VIEWS[r](v);
+  if (nav) scrollTo(0, 0);
+}
+
+/* ================= generic list view ================= */
+function listView(v, kind, cardFn, opts = {}) {
+  const S = SCHEMAS[kind];
+  let items = DB.list(kind);
+  const fk = S.statusKey, stats = fk ? S.fields.find(f => f.k === fk).o : null;
+  const cur = UI.filter[kind] ?? opts.defFilter ?? 'הכל';
+  if (fk && cur !== 'הכל') items = items.filter(i => cur === 'פעילות' ? !opts.closed.includes(i[fk]) : i[fk] === cur);
+  const q = (UI.q[kind] || '').trim();
+  if (q) items = items.filter(i => Object.values(i).join(' ').includes(q));
+  items.sort(opts.sort || ((a, b) => (b.updated_at > a.updated_at ? 1 : -1)));
+  const tabs = fk ? [...(opts.closed ? ['פעילות'] : []), 'הכל', ...stats] : [];
+  v.innerHTML = `<div class="head"><h2>${opts.title || S.title}</h2>${opts.extraHead || ''}<button class="btn pri" data-add>+ ${S.one}</button></div>
+    <input type="search" placeholder="חיפוש…" value="${esc(q)}" data-q style="margin-bottom:10px">
+    ${tabs.length ? `<div class="filters">${tabs.map(t => `<button data-f="${esc(t)}" class="${t === cur ? 'on' : ''}">${esc(t)}</button>`).join('')}</div>` : ''}
+    ${items.length ? `<div class="grid">${items.map(i => `<div class="card click" data-id="${esc(i.id)}">${cardFn(i)}</div>`).join('')}</div>` : `<div class="empty">אין עדיין ${S.title}. לחצו על "+ ${S.one}"</div>`}
+    ${opts.after || ''}`;
+  v.onclick = e => {
+    const t = e.target;
+    if (t.closest('[data-add]')) return openForm(kind);
+    if (t.dataset.f) { UI.filter[kind] = t.dataset.f; render(); return; }
+    if (t.closest('[data-act]')) return opts.act?.(t.closest('[data-act]').dataset.act, t.closest('[data-id]')?.dataset.id, e);
+    const c = t.closest('.card[data-id]'); if (c) openForm(kind, {...DB.get(kind, c.dataset.id)});
+  };
+  const qi = $('[data-q]', v);
+  qi.oninput = () => { UI.q[kind] = qi.value; const pos = qi.selectionStart; render(); const n = $('[data-q]'); n.focus(); n.setSelectionRange(pos, pos); };
+}
+const chip = (s, cls) => s ? `<span class="chip ${cls ?? STATUS_CLS[s] ?? ''}">${esc(s)}</span>` : '';
+const FIELD_CLS = {'ממתין':'s-wait','בוצע':'s-done','חלקי':'s-info','נדחה':'s-bad'};
+
+/* ================= views ================= */
+const VIEWS = {};
+
+VIEWS.home = v => {
+  const L = MapV.activeLayer();
+  const fs = L ? DB.list('fields').filter(f => f.layer === L.id) : [];
+  const tot = fs.reduce((s, f) => s + (f.area || 0), 0), done = fs.filter(f => f.status === 'בוצע').reduce((s, f) => s + (f.area || 0), 0);
+  const pct = tot ? Math.round(done / tot * 100) : 0;
+  const openT = DB.list('tasks').filter(t => !['הושלמה','בוטלה'].includes(t.status));
+  const urgent = openT.filter(t => t.priority === 'דחופה' || (t.due && t.due <= today())).slice(0, 6);
+  const td = today();
+  const agenda = [...DB.list('sprays').filter(x => x.date === td && x.status !== 'בוטל').map(x => ({t: x.time || '', s: sprayTitle(x)})), ...DB.list('events').filter(e => e.date === td).map(e => ({t: e.time || '', s: e.title})),
+                  ...DB.list('tasks').filter(t => t.due === td && t.status !== 'הושלמה').map(t => ({t: '', s: 'משימה: ' + t.title}))].sort((a, b) => a.t.localeCompare(b.t));
+  const in7 = ymd(new Date(Date.now() + 7 * 864e5));
+  const eqAlert = DB.list('equipment').filter(e => e.status !== 'תקין' || (e.nextService && e.nextService <= in7));
+  const ws = ymd(weekStart());
+  const wkHours = DB.list('hours').filter(h => h.date >= ws).reduce((s, h) => s + hoursOf(h), 0);
+  const newReq = DB.list('requests').filter(r => r.status === 'חדשה').length;
+  v.innerHTML = `
+    <div class="hero">
+      <div class="row"><span>${L ? 'המשימה השבועית: ' + esc(L.name) : 'עוד לא הועלתה מפה שבועית'}</span><span class="sp"></span><a class="btn acc sm" href="#map">${L ? 'למפה' : 'העלאת KML'}</a></div>
+      <div><span class="big">${fmtN(done, 0)}</span> / ${fmtN(tot, 0)} דונם רוססו (${pct}%)</div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="muted" style="color:#d1fae5">${fs.filter(f => f.status === 'בוצע').length} מתוך ${fs.length} חלקות · ${fs.filter(f => f.status === 'נדחה').length} נדחו</div>
+    </div>
+    <div class="stats" style="margin-bottom:14px">
+      <a class="card stat" href="#tasks" style="text-decoration:none;color:inherit"><b>${openT.length}</b>משימות פתוחות</a>
+      <a class="card stat" href="#requests" style="text-decoration:none;color:inherit"><b>${newReq}</b>בקשות חדשות</a>
+      <a class="card stat" href="#hours" style="text-decoration:none;color:inherit"><b>${fmtN(wkHours)}</b>שעות השבוע</a>
+      <a class="card stat" href="#equipment" style="text-decoration:none;color:inherit"><b style="color:${eqAlert.length ? 'var(--red)' : 'inherit'}">${eqAlert.length}</b>התראות ציוד</a>
+    </div>
+    <div class="grid">
+      <div class="card"><h3>היום · ${fmtD(td)}</h3>${agenda.length ? `<ul class="plain">${agenda.map(a => `<li><b>${esc(a.t)}</b> ${esc(a.s)}</li>`).join('')}</ul>` : '<p class="muted">אין אירועים היום</p>'}
+        <a class="btn sm" href="#calendar">ליומן</a></div>
+      <div class="card"><h3>דחוף / באיחור</h3>${urgent.length ? `<ul class="plain">${urgent.map(t => `<li>${chip(t.priority === 'דחופה' ? 'דחופה' : '', 's-bad')}<span class="sp">${esc(t.title)}</span><span class="muted">${fmtD(t.due)}</span></li>`).join('')}</ul>` : '<p class="muted">אין משימות דחופות</p>'}</div>
+      <div class="card"><h3>ציוד שדורש תשומת לב</h3>${eqAlert.length ? `<ul class="plain">${eqAlert.map(e => `<li>${chip(e.status)}<span class="sp">${esc(e.name)}</span><span class="muted">${e.nextService ? 'טיפול ' + fmtD(e.nextService) : ''}</span></li>`).join('')}</ul>` : '<p class="muted">כל הציוד תקין</p>'}</div>
+    </div>`;
+};
+
+VIEWS.tasks = v => listView(v, 'tasks', t => `
+  <div class="row">${chip(t.status)}${t.priority !== 'רגילה' ? chip(t.priority, t.priority === 'דחופה' ? 's-bad' : 's-warn') : ''}<span class="sp"></span><span class="muted">${fmtD(t.due)}</span></div>
+  <h3 style="margin-top:8px">${esc(t.title)}</h3>
+  <div class="muted">${esc(t.assignee || 'לא שויך')}${t.equipment ? ' · ' + esc(t.equipment) : ''}</div>
+  ${t.status !== 'הושלמה' ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-act="done">✓ סימון כהושלמה</button></div>` : ''}`,
+  { defFilter: 'פעילות', closed: ['הושלמה','בוטלה'],
+    sort: (a, b) => ({'דחופה':0,'גבוהה':1,'רגילה':2}[a.priority] - {'דחופה':0,'גבוהה':1,'רגילה':2}[b.priority]) || (a.due || '9').localeCompare(b.due || '9'),
+    act: (a, id) => { if (a === 'done') { const t = DB.get('tasks', id); t.status = 'הושלמה'; DB.put('tasks', t); toast('הושלמה'); } } });
+
+VIEWS.requests = v => listView(v, 'requests', r => `
+  <div class="row">${chip(r.status)}<span class="sp"></span><span class="muted">${fmtD(r.date)}</span></div>
+  <h3 style="margin-top:8px">${esc(r.grower)}</h3>
+  <div class="muted">${esc(r.place || '')}${r.dunam ? ' · ' + fmtN(r.dunam) + ' דונם' : ''}${r.material ? ' · ' + esc(r.material) : ''}</div>
+  ${r.phone ? `<div class="muted" dir="ltr" style="text-align:right">${esc(r.phone)}</div>` : ''}
+  ${['חדשה','אושרה'].includes(r.status) ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-act="task">הפוך למשימה</button><button class="btn sm" data-act="cal">שבץ ביומן</button></div>` : ''}`,
+  { defFilter: 'פעילות', closed: ['בוצעה','בוטלה'],
+    act: (a, id) => {
+      const r = DB.get('requests', id);
+      if (a === 'task') { DB.put('tasks', {title: `ריסוס ${r.grower}${r.place ? ' – ' + r.place : ''}`, status: 'פתוחה', priority: 'רגילה', due: r.date || '', notes: [r.material && 'חומר: ' + r.material, r.dunam && 'דונם: ' + r.dunam, r.notes].filter(Boolean).join('\n')}); r.status = 'שובצה'; DB.put('requests', r); toast('נוצרה משימה'); }
+      if (a === 'cal') openForm('events', {title: `ריסוס ${r.grower}`, date: r.date || today(), type: 'עבודת ריסוס', notes: r.place || ''}, () => { r.status = 'שובצה'; DB.put('requests', r); });
+    } });
+
+VIEWS.equipment = v => {
+  const in7 = ymd(new Date(Date.now() + 7 * 864e5));
+  listView(v, 'equipment', e => `
+    <div class="row">${chip(e.status)}<span class="chip">${esc(e.type)}</span><span class="sp"></span>${e.nextService && e.nextService <= in7 ? '<span class="chip s-warn">טיפול קרוב</span>' : ''}</div>
+    <h3 style="margin-top:8px">${esc(e.name)}</h3>
+    <div class="muted">${[e.model, e.serial && 'מס׳ ' + e.serial, pairOf(e.name) && 'זוג: ' + pairOf(e.name)].filter(Boolean).map(esc).join(' · ')}</div>
+    <div class="muted">${e.hours !== '' && e.hours != null ? fmtN(e.hours) + ' שעות/מחזורים · ' : ''}${e.nextService ? 'טיפול הבא ' + fmtD(e.nextService) : ''}</div>
+    <div class="row" style="margin-top:8px"><button class="btn sm" data-act="svc">רישום טיפול</button><button class="btn sm" data-act="fault">דיווח תקלה</button></div>`,
+    { act: (a, id) => {
+        const e = DB.get('equipment', id);
+        if (a === 'svc') { e.lastService = today(); if (e.status !== 'תקין') e.status = 'תקין'; DB.put('equipment', e); toast('נרשם טיפול היום'); }
+        if (a === 'fault') openFault({type: e.type, item: e.name});
+      } });
+};
+
+VIEWS.hours = v => {
+  const workers = DB.list('workers').sort((a, b) => a.name.localeCompare(b.name));
+  const all = DB.list('hours');
+  const mode = UI.hMode || 'week';
+  const from = mode === 'week' ? ymd(weekStart()) : today().slice(0, 8) + '01';
+  const rows = all.filter(h => h.date >= from).sort((a, b) => (b.date + (b.start || '')).localeCompare(a.date + (a.start || '')));
+  const open = all.filter(h => h.start && !h.end);
+  const sum = workers.map(w => { const hs = rows.filter(h => h.worker === w.name); const hrs = hs.reduce((s, h) => s + hoursOf(h), 0); return {w, hrs, dun: hs.reduce((s, h) => s + (+h.dunam || 0), 0), pay: w.rate ? hrs * w.rate : null}; });
+  v.innerHTML = `
+    <div class="head"><h2>נוכחות</h2></div>
+    ${workers.length ? `<div class="grid" style="margin-bottom:18px">${workers.map(w => { const o = open.find(h => h.worker === w.name); return `<div class="card row"><div class="sp"><b>${esc(w.name)}</b><div class="muted">${esc(w.role || '')}${o ? ' · במשמרת מ-' + esc(o.start) : ''}</div></div>
+      ${o ? `<button class="btn acc" data-out="${esc(o.id)}">סיום משמרת</button>` : `<button class="btn pri" data-in="${esc(w.name)}">כניסה</button>`}</div>`; }).join('')}</div>` : `<div class="empty" style="margin-bottom:18px">הוסיפו עובדים כדי לדווח שעות</div>`}
+    <div class="head"><h2>סיכום</h2>
+      <div class="filters" style="margin:0"><button data-m="week" class="${mode === 'week' ? 'on' : ''}">השבוע</button><button data-m="month" class="${mode === 'month' ? 'on' : ''}">החודש</button></div>
+      <button class="btn" data-csv>ייצוא לאקסל</button><button class="btn pri" data-addh>+ דיווח ידני</button></div>
+    <div class="scroll"><table><thead><tr><th>עובד</th><th>שעות</th><th>דונם</th><th>לתשלום</th></tr></thead><tbody>
+      ${sum.map(s => `<tr><td>${esc(s.w.name)}</td><td>${fmtN(s.hrs)}</td><td>${fmtN(s.dun)}</td><td>${s.pay != null ? '₪' + fmtN(s.pay, 0) : '—'}</td></tr>`).join('')}
+      <tr><td><b>סה״כ</b></td><td><b>${fmtN(sum.reduce((a, s) => a + s.hrs, 0))}</b></td><td><b>${fmtN(sum.reduce((a, s) => a + s.dun, 0))}</b></td><td></td></tr>
+    </tbody></table></div>
+    <h3 style="margin-top:18px">דיווחים</h3>
+    <div class="scroll"><table><thead><tr><th>תאריך</th><th>עובד</th><th>שעות</th><th>סה״כ</th><th>דונם</th></tr></thead><tbody>
+      ${rows.map(h => `<tr data-h="${esc(h.id)}" style="cursor:pointer"><td>${fmtD(h.date)}</td><td>${esc(h.worker)}</td><td dir="ltr" style="text-align:right">${esc(h.start || '')}–${esc(h.end || '…')}</td><td>${fmtN(hoursOf(h))}</td><td>${h.dunam ? fmtN(h.dunam) : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">אין דיווחים בתקופה</td></tr>'}
+    </tbody></table></div>
+    <div class="head" style="margin-top:24px"><h2>עובדים</h2><button class="btn" data-addw>+ עובד</button></div>
+    <div class="grid">${workers.map(w => `<div class="card click" data-w="${esc(w.id)}"><b>${esc(w.name)}</b><div class="muted">${esc(w.role || '')} ${w.phone ? '· <span dir="ltr">' + esc(w.phone) + '</span>' : ''}</div></div>`).join('')}</div>`;
+  v.onclick = e => {
+    const t = e.target, d = t.dataset;
+    if (d.in) DB.put('hours', {worker: d.in, date: today(), start: nowHM(), end: ''}), toast('כניסה נרשמה ' + nowHM());
+    else if (d.out) { const h = DB.get('hours', d.out); h.end = nowHM(); DB.put('hours', h); openForm('hours', {...h}); }
+    else if (d.m) { UI.hMode = d.m; render(); }
+    else if (t.closest('[data-addh]')) openForm('hours');
+    else if (t.closest('[data-addw]')) openForm('workers');
+    else if (t.closest('[data-csv]')) {
+      const lines = [['תאריך','עובד','התחלה','סיום','הפסקה','שעות','דונם','הערות'], ...rows.map(h => [h.date, h.worker, h.start, h.end, h.brk, fmtN(hoursOf(h), 2), h.dunam, h.notes])];
+      download(`שעות-${from}.csv`, '﻿' + lines.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
+    }
+    else if (t.closest('[data-h]')) openForm('hours', {...DB.get('hours', t.closest('[data-h]').dataset.h)});
+    else if (t.closest('[data-w]')) openForm('workers', {...DB.get('workers', t.closest('[data-w]').dataset.w)});
+  };
+};
+
+VIEWS.calendar = v => {
+  const base = UI.calMonth || (() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); })();
+  UI.calMonth = base;
+  const start = weekStart(base);
+  const days = Array.from({length: 42}, (_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); return d; });
+  const sp = DB.list('sprays').filter(x => x.status !== 'בוטל'), ev = DB.list('events'), tk = DB.list('tasks').filter(t => t.due && t.status !== 'בוטלה');
+  const sel = UI.calDay || today();
+  const dayItems = s => [...sp.filter(x => x.date === s).map(x => ({k: 'sprays', r: x, s: (x.time ? x.time + ' ' : '') + sprayTitle(x), sp: 1})), ...ev.filter(e => e.date === s).sort((a, b) => (a.time || '').localeCompare(b.time || '')).map(e => ({k: 'events', r: e, s: (e.time ? e.time + ' ' : '') + e.title})),
+                         ...tk.filter(t => t.due === s).map(t => ({k: 'tasks', r: t, s: t.title, t: 1}))];
+  v.innerHTML = `
+    <div class="head"><button class="btn" data-nav="1" aria-label="חודש הבא">›</button>
+      <h2 style="text-align:center">${base.toLocaleDateString('he-IL', {month: 'long', year: 'numeric'})}</h2>
+      <button class="btn" data-nav="-1" aria-label="חודש קודם">‹</button>
+      <button class="btn" data-nav="0">היום</button><button class="btn" data-add>+ אירוע</button><button class="btn pri" data-spray>+ יום ריסוס</button></div>
+    <div class="cal">${['א','ב','ג','ד','ה','ו','ש'].map(d => `<div class="dow">${d}</div>`).join('')}
+      ${days.map(d => { const s = ymd(d), it = dayItems(s); return `<div class="d ${d.getMonth() !== base.getMonth() ? 'out' : ''} ${s === today() ? 'today' : ''}" data-day="${s}" style="${s === sel ? 'background:var(--bg)' : ''}"><div class="n">${d.getDate()}</div>${it.slice(0, 3).map(x => `<div class="ev ${x.t ? 't' : x.sp ? 's' : ''}">${esc(x.s)}</div>`).join('')}${it.length > 3 ? `<div class="muted" style="font-size:11px">+${it.length - 3}</div>` : ''}</div>`; }).join('')}
+    </div>
+    <div class="card" style="margin-top:14px"><div class="row"><h3 class="sp" style="margin:0">${parseD(sel).toLocaleDateString('he-IL', {weekday: 'long', day: 'numeric', month: 'long'})}</h3><button class="btn sm" data-addday>+ אירוע</button><button class="btn sm pri" data-spray>+ יום ריסוס</button></div>
+      <ul class="plain">${dayItems(sel).map(x => `<li data-k="${x.k}" data-id="${esc(x.r.id)}" style="cursor:pointer">${x.t ? chip('משימה', 's-wait') : x.sp ? chip(x.r.status, {'מתוכנן':'s-info','בוצע':'s-done'}[x.r.status]) : `<span class="chip s-ok">${esc(x.r.type || 'אירוע')}</span>`}<span class="sp">${esc(x.s)}</span></li>`).join('') || '<li class="muted">אין אירועים</li>'}</ul></div>`;
+  v.onclick = e => {
+    const t = e.target.closest('[data-nav],[data-add],[data-spray],[data-addday],[data-day],[data-k]'); if (!t) return;
+    const d = t.dataset;
+    if (d.nav) { UI.calMonth = +d.nav ? new Date(base.getFullYear(), base.getMonth() + +d.nav, 1) : null; if (!+d.nav) UI.calDay = today(); render(); }
+    else if ('add' in d) openForm('events', {date: sel});
+    else if ('addday' in d) openForm('events', {date: sel});
+    else if ('spray' in d) openSpray({date: sel});
+    else if (d.day) { UI.calDay = d.day; render(); }
+    else if (d.k === 'sprays') openSpray(DB.get('sprays', d.id));
+    else if (d.k) openForm(d.k, {...DB.get(d.k, d.id)});
+  };
+};
+
+VIEWS.settings = v => {
+  const c = Sync.cfg();
+  const sql = `create table if not exists items (
+  id text primary key,
+  kind text not null,
+  data jsonb not null,
+  updated_at timestamptz not null default now()
+);
+alter table items enable row level security;
+create policy "team" on items for all using (true) with check (true);
+alter publication supabase_realtime add table items;`;
+  v.innerHTML = `
+    <h2>סנכרון בין כל העובדים</h2>
+    <div class="card" style="display:grid;gap:10px">
+      <p style="margin:0">כרגע הנתונים נשמרים ${Sync.sb ? '<b>בשרת המשותף</b> ומתעדכנים אצל כולם בזמן אמת.' : '<b>רק במכשיר הזה</b>. כדי שכולם יעבדו יחד, מחברים פעם אחת שרת Supabase (חינמי).'}</p>
+      <label>כתובת הפרויקט (Project URL)<input id="sbUrl" dir="ltr" value="${esc(c.url)}" placeholder="https://xxxx.supabase.co"></label>
+      <label>מפתח ציבורי (anon / publishable key)<input id="sbKey" dir="ltr" value="${esc(c.key)}"></label>
+      <div class="row"><button class="btn pri" id="sbSave">שמירה וחיבור</button><button class="btn" id="sbOff">ניתוק</button></div>
+      <details><summary>איך מקימים שרת (5 דקות)</summary>
+        <ol><li>נרשמים ב-supabase.com ויוצרים פרויקט חדש.</li><li>ב-SQL Editor מדביקים ומריצים:</li></ol>
+        <pre>${esc(sql)}</pre>
+        <ol start="3"><li>ב-Project Settings → API מעתיקים את ה-URL ואת ה-anon key לכאן.</li></ol></details>
+    </div>
+    <h2 style="margin-top:22px">גיבוי</h2>
+    <div class="card row"><button class="btn" id="bkOut">הורדת גיבוי</button><label class="btn" style="cursor:pointer">טעינת גיבוי<input type="file" id="bkIn" accept=".json" hidden></label>
+      <span class="muted">${Object.values(DB.data).reduce((s, k) => s + Object.keys(k).length, 0)} רשומות</span></div>
+    <h2 style="margin-top:22px">התקנה בטלפון</h2>
+    <div class="card"><p style="margin:0">אייפון: Safari ← שיתוף ← "הוסף למסך הבית". אנדרואיד: Chrome ← ⋮ ← "התקן אפליקציה". האפליקציה תיפתח במסך מלא ותעבוד גם בלי קליטה.</p></div>`;
+  $('#sbSave').onclick = () => { localStorage.setItem('agri.cfg', JSON.stringify({url: $('#sbUrl').value.trim(), key: $('#sbKey').value.trim()})); Sync.start().then(() => { toast(Sync.sb ? 'מחובר' : 'לא הצליח להתחבר'); render(); }); };
+  $('#sbOff').onclick = () => { localStorage.removeItem('agri.cfg'); location.reload(); };
+  $('#bkOut').onclick = () => download(`גיבוי-${today()}.json`, JSON.stringify(DB.data), 'application/json');
+  $('#bkIn').onchange = async e => {
+    try { const d = JSON.parse(await e.target.files[0].text()); for (const k in d) for (const id in d[k]) if (DB.merge(k, d[k][id])) Sync.push(k, d[k][id]); DB.save(); toast('הגיבוי נטען'); render(); }
+    catch { toast('קובץ לא תקין'); }
+  };
+};
+
+/* ================= map ================= */
+const STATUS_COLOR = {'ממתין':'#f08a12','בוצע':'#16a34a','חלקי':'#2563eb','נדחה':'#d63a2f'};
+const PALETTE = ['#e11d48','#2563eb','#16a34a','#f59e0b','#7c3aed','#0891b2','#db2777','#65a30d','#ea580c','#4f46e5','#0d9488','#a16207'];
+const NONE = 'ללא קבוצה';
+
+function ringArea(c) { // m², geodesic approx (lng,lat)
+  const R = 6378137, d = Math.PI / 180; let a = 0;
+  for (let i = 0; i < c.length; i++) { const p1 = c[i], p2 = c[(i + 1) % c.length]; a += (p2[0] - p1[0]) * d * (2 + Math.sin(p1[1] * d) + Math.sin(p2[1] * d)); }
+  return Math.abs(a * R * R / 2);
+}
+const polyArea = rs => ringArea(rs[0]) - rs.slice(1).reduce((s, r) => s + ringArea(r), 0);
+function geomArea(g) {
+  if (!g) return 0;
+  if (g.type === 'Polygon') return polyArea(g.coordinates);
+  if (g.type === 'MultiPolygon') return g.coordinates.reduce((s, p) => s + polyArea(p), 0);
+  if (g.type === 'GeometryCollection') return g.geometries.reduce((s, x) => s + geomArea(x), 0);
+  return 0;
+}
+
+async function readKml(file) {
+  let text;
+  if (/\.kmz$/i.test(file.name)) {
+    const zip = await JSZip.loadAsync(file);
+    const k = Object.keys(zip.files).find(n => /\.kml$/i.test(n));
+    if (!k) throw new Error('אין KML בתוך ה-KMZ');
+    text = await zip.files[k].async('string');
+  } else text = await file.text();
+  const doc = new DOMParser().parseFromString(text, 'text/xml');
+  if (doc.querySelector('parsererror')) throw new Error('קובץ KML לא תקין');
+  // keep folder path of each placemark as a property
+  for (const pm of doc.getElementsByTagName('Placemark')) {
+    const path = []; let p = pm.parentElement;
+    while (p) { if (p.tagName === 'Folder') { const n = [...p.children].find(c => c.tagName === 'name'); if (n) path.unshift(n.textContent.trim()); } p = p.parentElement; }
+    if (!path.length) continue;
+    let ed = [...pm.children].find(c => c.tagName === 'ExtendedData');
+    if (!ed) { ed = doc.createElementNS(pm.namespaceURI, 'ExtendedData'); pm.append(ed); }
+    const add = (k, v) => { const dEl = doc.createElementNS(pm.namespaceURI, 'Data'); dEl.setAttribute('name', k); const vEl = doc.createElementNS(pm.namespaceURI, 'value'); vEl.textContent = v; dEl.append(vEl); ed.append(dEl); };
+    add('תיקייה', path[path.length - 1]); if (path.length > 1) add('נתיב תיקייה', path.join(' / '));
+  }
+  const gj = toGeoJSON.kml(doc);
+  const docName = [...(doc.getElementsByTagName('Document')[0]?.children || [])].find(c => c.tagName === 'name')?.textContent.trim();
+  return {gj, docName};
+}
+
+function toKml(name, fields) {
+  const coords = r => r.map(p => `${p[0]},${p[1]},0`).join(' ');
+  const poly = c => `<Polygon><outerBoundaryIs><LinearRing><coordinates>${coords(c[0])}</coordinates></LinearRing></outerBoundaryIs>${c.slice(1).map(h => `<innerBoundaryIs><LinearRing><coordinates>${coords(h)}</coordinates></LinearRing></innerBoundaryIs>`).join('')}</Polygon>`;
+  const geom = g => g.type === 'Polygon' ? poly(g.coordinates) : g.type === 'MultiPolygon' ? `<MultiGeometry>${g.coordinates.map(poly).join('')}</MultiGeometry>`
+    : g.type === 'Point' ? `<Point><coordinates>${g.coordinates[0]},${g.coordinates[1]},0</coordinates></Point>`
+    : g.type === 'LineString' ? `<LineString><coordinates>${coords(g.coordinates)}</coordinates></LineString>`
+    : g.type === 'GeometryCollection' ? `<MultiGeometry>${g.geometries.map(geom).join('')}</MultiGeometry>` : '';
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${esc(name)}</name>
+${fields.map(f => `<Placemark><name>${esc(f.name)}</name><description>${esc(`${fmtN(f.area)} דונם · ${f.status}${f.notes ? ' · ' + f.notes : ''}`)}</description><ExtendedData><Data name="dunam"><value>${fmtN(f.area, 2)}</value></Data><Data name="status"><value>${esc(f.status)}</value></Data></ExtendedData>${geom(f.geo)}</Placemark>`).join('\n')}
+</Document></kml>`;
+}
+
+const MapV = {
+  layers: {}, hidden: new Set(),
+  activeLayer() {
+    const ls = DB.list('layers').sort((a, b) => b.created_at.localeCompare(a.created_at));
+    let id; try { id = localStorage.getItem('agri.layer'); } catch {}
+    return ls.find(l => l.id === id) || ls[0];
+  },
+  groupKey() { try { return localStorage.getItem('agri.gk') || 'auto'; } catch { return 'auto'; } },
+  groupOf(f, gk) {
+    if (gk === 'manual') return f.group || NONE;
+    if (gk === 'grower') return f.grower || NONE;
+    if (gk === 'day') return f.day ? fmtD(f.day) : NONE;
+    if (gk === 'status') return f.status;
+    if (gk === 'auto') return f.group || f.props?.['תיקייה'] || NONE;
+    return f.props?.[gk] != null && f.props[gk] !== '' ? String(f.props[gk]) : NONE;
+  },
+  colorBy() { try { return localStorage.getItem('agri.cb') || 'status'; } catch { return 'status'; } },
+
+  build(v) {
+    v.innerHTML = `<div class="mapwrap"><div id="map"></div><aside class="side" id="side"></aside></div>`;
+    const m = UI.map = L.map('map', {zoomControl: true, attributionControl: true, rotate: true, touchRotate: true, bearing: +(localStorage.getItem('agri.bearing') || 0), rotateControl: false}).setView([32.18, 34.92], 12);
+    m.on('rotate', () => { const b = Math.round(m.getBearing()); localStorage.setItem('agri.bearing', b); const n = $('#northBtn'); if (n) n.firstChild.style.transform = `rotate(${-b}deg)`; });
+    const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom: 19, attribution: 'Esri'});
+    const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap'});
+    sat.addTo(m); L.control.layers({'לוויין': sat, 'מפה': osm}, null, {position: 'topleft'}).addTo(m);
+    const lg = L.control({position: 'bottomleft'});
+    lg.onAdd = () => { const d = L.DomUtil.create('div', 'legend'); d.id = 'legend'; return d; };
+    lg.addTo(m);
+    const tools = L.control({position: 'topright'});
+    tools.onAdd = () => {
+      const d = L.DomUtil.create('div', 'mtools');
+      d.innerHTML = `<button id="locBtn" title="המיקום שלי">◎<small>מיקום</small></button>
+        <button id="northBtn" title="צפון"><svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 2l6 18-6-4-6 4z" fill="#d63a2f"/><path d="M12 2v14l-6 4z" fill="#8b1d16"/></svg><small>צפון</small></button>
+        <button data-rot="-15" title="סיבוב שמאלה">⟲<small>סובב</small></button>
+        <button data-rot="15" title="סיבוב ימינה">⟳<small>סובב</small></button>
+        <button id="quickBtn" title="סימון מהיר">✓<small>סימון</small></button>`;
+      L.DomEvent.disableClickPropagation(d);
+      d.onclick = ev => {
+        const b = ev.target.closest('button'); if (!b) return;
+        if (b.dataset.rot) m.setBearing(m.getBearing() + +b.dataset.rot);
+        if (b.id === 'northBtn') m.setBearing(0);
+        if (b.id === 'locBtn') { if (MapV.follow) { m.stopLocate(); MapV.follow = false; MapV.me?.remove(); MapV.acc?.remove(); MapV.me = MapV.acc = null; b.classList.remove('on'); } else { MapV.follow = true; MapV.first = true; b.classList.add('on'); m.locate({watch: true, enableHighAccuracy: true}); } }
+        if (b.id === 'quickBtn') { MapV.quick = !MapV.quick; b.classList.toggle('on', MapV.quick); toast(MapV.quick ? 'סימון מהיר: לחיצה על שטח מסמנת אותו כבוצע' : 'סימון מהיר כבוי'); }
+      };
+      setTimeout(() => { $('#quickBtn')?.classList.toggle('on', !!MapV.quick); $('#northBtn').firstChild.style.transform = `rotate(${-m.getBearing()}deg)`; });
+      return d;
+    };
+    tools.addTo(m);
+    MapV.follow = false;
+    m.on('locationfound', e => {
+      if (!MapV.me) { MapV.acc = L.circle(e.latlng, {radius: e.accuracy, color: '#2563eb', weight: 1, fillOpacity: .1, interactive: false}).addTo(m); MapV.me = L.circleMarker(e.latlng, {radius: 9, color: '#fff', fillColor: '#2563eb', fillOpacity: 1, weight: 3, interactive: false}).addTo(m); }
+      else { MapV.me.setLatLng(e.latlng); MapV.acc.setLatLng(e.latlng).setRadius(e.accuracy); }
+      if (MapV.first) { m.setView(e.latlng, Math.max(m.getZoom(), 16)); MapV.first = false; }
+    });
+    m.on('locationerror', () => { toast('אין הרשאת מיקום'); MapV.follow = false; $('#locBtn')?.classList.remove('on'); });
+    this.fg = L.featureGroup().addTo(m);
+    this.fitted = null;
+    this.refresh();
+  },
+
+  refresh() {
+    const m = UI.map; if (!m) return;
+    const Lr = this.activeLayer(), gk = this.groupKey(), cb = this.colorBy();
+    const fs = Lr ? DB.list('fields').filter(f => f.layer === Lr.id) : [];
+    const groups = {};
+    for (const f of fs) (groups[this.groupOf(f, gk)] ||= []).push(f);
+    const gNames = Object.keys(groups).sort((a, b) => a === NONE ? 1 : b === NONE ? -1 : a.localeCompare(b, 'he', {numeric: true}));
+    const gColor = Object.fromEntries(gNames.map((g, i) => [g, PALETTE[i % PALETTE.length]]));
+    // keys found in KML props
+    const propKeys = [...new Set(fs.flatMap(f => Object.keys(f.props || {})))].filter(k => !/^(styleUrl|styleHash|styleMapHash|stroke|fill|visibility|description)/.test(k));
+
+    this.fg.clearLayers();
+    for (const f of fs) {
+      const g = this.groupOf(f, gk); if (this.hidden.has(g)) continue;
+      const col = cb === 'status' ? STATUS_COLOR[f.status] : gColor[g];
+      const lyr = L.geoJSON(f.geo, {style: {color: col, weight: 2, fillColor: col, fillOpacity: f.status === 'בוצע' ? .55 : .3},
+        pointToLayer: (_, ll) => L.circleMarker(ll, {radius: 7, color: col, fillOpacity: .8})});
+      lyr.bindTooltip(`${esc(f.name)} · ${fmtN(f.area)} ד׳`, {sticky: true, direction: 'top'});
+      lyr.on('click', e => this.tap(f, e.latlng));
+      this.fg.addLayer(lyr);
+      if (f.status === 'בוצע') {
+        const c = L.geoJSON(f.geo).getBounds().getCenter();
+        const mk = L.marker(c, {icon: L.divIcon({className: 'chk-ico', html: '✓', iconSize: [34, 34]}), keyboard: false});
+        mk.on('click', e => this.tap(f, e.latlng)); this.fg.addLayer(mk);
+      }
+    }
+    if (Lr && this.fitted !== Lr.id && this.fg.getLayers().length) { m.fitBounds(this.fg.getBounds(), {padding: [20, 20]}); this.fitted = Lr.id; }
+
+    $('#legend').innerHTML = cb === 'status' ? Object.entries(STATUS_COLOR).map(([k, c]) => `<span><i class="sw" style="background:${c}"></i>${k}</span>`).join('') : 'צבע לפי קבוצה';
+
+    const layers = DB.list('layers').sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const tot = fs.reduce((s, f) => s + f.area, 0), done = fs.filter(f => f.status === 'בוצע').reduce((s, f) => s + f.area, 0);
+    const side = $('#side');
+    const wasMin = side.classList.contains('min');
+    side.innerHTML = `
+      <div class="row" style="margin-bottom:10px"><b class="sp">${Lr ? esc(Lr.name) : 'אין מפה'}</b>
+        <button class="btn sm" data-tg aria-label="הקטנה">${wasMin ? '▲' : '▼'}</button></div>
+      <div class="row" style="margin-bottom:10px">
+        <label class="btn pri sm" style="cursor:pointer">העלאת KML/KMZ<input type="file" id="kmlIn" accept=".kml,.kmz" multiple hidden></label>
+        ${layers.length ? `<select id="layerSel" style="flex:1;width:auto">${layers.map(l => `<option value="${esc(l.id)}" ${Lr && l.id === Lr.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>` : ''}
+      </div>
+      ${Lr ? `
+      <div class="card" style="margin-bottom:10px;padding:10px">
+        <div><b style="font-size:22px">${fmtN(done, 0)}</b> / ${fmtN(tot, 0)} דונם בוצעו · ${fs.length} חלקות</div>
+        <div class="bar" style="background:var(--line);margin-top:6px"><i style="width:${tot ? done / tot * 100 : 0}%;background:var(--green2)"></i></div>
+      </div>
+      <div class="two" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
+        <label class="muted">קיבוץ לפי<select id="gkSel">
+          ${[['auto','תיקייה בקובץ'],['manual','קבוצה ידנית'],['grower','מגדל'],['day','יום עבודה'],['status','סטטוס'], ...propKeys.filter(k => k !== 'תיקייה').map(k => [k, 'שדה: ' + k])].map(([k, l]) => `<option value="${esc(k)}" ${k === gk ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+        </select></label>
+        <label class="muted">צבע לפי<select id="cbSel"><option value="status" ${cb === 'status' ? 'selected' : ''}>סטטוס</option><option value="group" ${cb === 'group' ? 'selected' : ''}>קבוצה</option></select></label>
+      </div>
+      <div class="row" style="margin-bottom:8px"><button class="btn sm" data-all="1">הצג הכל</button><button class="btn sm" data-all="0">הסתר הכל</button><span class="sp"></span><button class="btn sm" data-exp="__all">ייצוא הכל</button></div>
+      ${gNames.map(g => { const gf = groups[g], a = gf.reduce((s, f) => s + f.area, 0), dn = gf.filter(f => f.status === 'בוצע').reduce((s, f) => s + f.area, 0); return `
+        <div class="grp"><div class="row">
+          <input type="checkbox" data-g="${esc(g)}" ${this.hidden.has(g) ? '' : 'checked'} aria-label="הצגה">
+          ${cb === 'group' ? `<i class="sw" style="background:${gColor[g]}"></i>` : ''}
+          <b class="sp">${esc(g)}</b><button class="btn sm" data-zoom="${esc(g)}">התמקד</button>
+        </div>
+        <div class="muted">${gf.length} חלקות · <b>${fmtN(a)}</b> דונם · בוצע ${fmtN(dn)}</div>
+        <div class="row" style="margin-top:6px"><button class="btn sm" data-exp="${esc(g)}">הורדת KML</button><button class="btn sm" data-csv="${esc(g)}">טבלה</button><button class="btn sm" data-bulk="${esc(g)}">סמן כבוצע</button></div></div>`; }).join('')}
+      <div class="row" style="margin-top:12px"><span class="sp"></span><button class="btn sm danger" data-dellayer>מחיקת מפה זו</button></div>
+      ` : `<div class="empty">העלו את קובץ ה-KML של המשימה השבועית. כל חלקה (פוליגון) תהפוך לשטח עם חישוב דונם, סטטוס וקבוצה.</div>`}`;
+    if (wasMin) side.classList.add('min');
+
+    side.onchange = async e => {
+      const t = e.target;
+      if (t.id === 'kmlIn') return this.upload([...t.files]);
+      if (t.id === 'layerSel') { localStorage.setItem('agri.layer', t.value); this.hidden.clear(); this.refresh(); }
+      if (t.id === 'gkSel') { localStorage.setItem('agri.gk', t.value); this.hidden.clear(); this.refresh(); }
+      if (t.id === 'cbSel') { localStorage.setItem('agri.cb', t.value); this.refresh(); }
+      if (t.dataset.g != null) { t.checked ? this.hidden.delete(t.dataset.g) : this.hidden.add(t.dataset.g); this.refresh(); }
+    };
+    side.onclick = e => {
+      const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
+      if ('tg' in d) { side.classList.toggle('min'); t.textContent = side.classList.contains('min') ? '▲' : '▼'; setTimeout(() => m.invalidateSize(), 50); }
+      if (d.all) { gNames.forEach(g => +d.all ? this.hidden.delete(g) : this.hidden.add(g)); this.refresh(); }
+      if (d.zoom) { this.hidden.delete(d.zoom); this.refresh(); const b = L.geoJSON({type: 'FeatureCollection', features: groups[d.zoom].map(f => ({type: 'Feature', geometry: f.geo}))}).getBounds(); if (b.isValid()) m.fitBounds(b, {padding: [30, 30]}); }
+      if (d.exp) { const list = d.exp === '__all' ? fs : groups[d.exp]; const nm = d.exp === '__all' ? Lr.name : `${Lr.name} - ${d.exp}`; download(nm.replace(/[\\/:*?"<>|]/g, '_') + '.kml', toKml(nm, list), 'application/vnd.google-earth.kml+xml'); }
+      if (d.csv) { const list = groups[d.csv]; const rows = [['חלקה','דונם','סטטוס','קבוצה','מגדל','יום','הערות'], ...list.map(f => [f.name, fmtN(f.area, 2), f.status, d.csv, f.grower, f.day, f.notes]), ['סה״כ', fmtN(list.reduce((s, f) => s + f.area, 0), 2)]];
+        download(`${Lr.name} - ${d.csv}.csv`.replace(/[\\/:*?"<>|]/g, '_'), '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv'); }
+      if (d.bulk) confirmBox(`לסמן את כל "${d.bulk}" כבוצע?`, () => DB.putMany('fields', groups[d.bulk].map(f => ({...f, status: 'בוצע', doneAt: today()}))));
+      if ('dellayer' in d) confirmBox(`למחוק את "${Lr.name}" וכל החלקות שבה?`, () => { fs.forEach(f => { f.deleted = true; }); DB.putMany('fields', fs); DB.del('layers', Lr.id); localStorage.removeItem('agri.layer'); });
+    };
+    setTimeout(() => m.invalidateSize(), 0);
+  },
+
+  tap(f, ll) {
+    if (!this.quick) return this.popup(f, ll);
+    if (f.status !== 'בוצע') { DB.put('fields', {...f, status: 'בוצע', doneAt: today()}); toast('✓ ' + f.name + ' סומן כבוצע'); }
+    else confirmBox(`"${f.name}" כבר רוסס ב-${fmtD(f.doneAt)}. לבטל את הסימון?`, () => DB.put('fields', {...f, status: 'ממתין', doneAt: ''}));
+  },
+  popup(f, ll) {
+    const div = document.createElement('div'); div.className = 'pop';
+    const draw = () => {
+      div.innerHTML = `${f.status === 'בוצע' ? `<div class="donebar">✓ רוסס${f.doneAt ? ' ב-' + fmtD(f.doneAt) : ''}. אין צורך לחזור</div>` : ''}<b style="font-size:17px">${esc(f.name)}</b><div>${fmtN(f.area, 2)} דונם · ${chip(f.status, FIELD_CLS[f.status])}</div>
+        <div class="muted">קבוצה: ${esc(this.groupOf(f, this.groupKey()))}${f.grower ? ' · מגדל: ' + esc(f.grower) : ''}${f.day ? ' · יום: ' + fmtD(f.day) : ''}</div>
+        ${f.notes ? `<div class="muted">${esc(f.notes)}</div>` : ''}
+        <div class="row">${['בוצע','חלקי','נדחה','ממתין'].map(s => `<button class="btn sm" data-s="${s}" style="border-color:${STATUS_COLOR[s]}">${s}</button>`).join('')}</div>
+        <div class="row"><button class="btn sm" data-edit>עריכה</button><button class="btn sm" data-nav>ניווט (Waze)</button></div>`;
+    };
+    draw();
+    div.onclick = e => {
+      const t = e.target.closest('button'); if (!t) return;
+      if (t.dataset.s) {
+        const apply = () => { f.status = t.dataset.s; f.doneAt = f.status === 'בוצע' ? today() : ''; UI.map.closePopup(); DB.put('fields', f); toast(f.name + ': ' + f.status); };
+        if (f.status === 'בוצע' && t.dataset.s !== 'בוצע') { UI.map.closePopup(); confirmBox(`"${f.name}" סומן כבר כמרוסס. לשנות ל"${t.dataset.s}"?`, apply); } else apply();
+      }
+      if ('edit' in t.dataset) { UI.map.closePopup(); openForm('fields', {...f}); }
+      if ('nav' in t.dataset) { const c = L.geoJSON(f.geo).getBounds().getCenter(); window.open(`https://waze.com/ul?ll=${c.lat},${c.lng}&navigate=yes`, '_blank'); }
+    };
+    L.popup({maxWidth: 300}).setLatLng(ll).setContent(div).openOn(UI.map);
+  },
+
+  async upload(files) {
+    for (const file of files) {
+      try {
+        const {gj, docName} = await readKml(file);
+        const feats = gj.features.filter(f => f.geometry);
+        if (!feats.length) { toast('לא נמצאו שטחים בקובץ'); continue; }
+        const ws = weekStart();
+        const layer = DB.put('layers', {name: (docName || file.name.replace(/\.(kml|kmz)$/i, '')) + ` · מ-${fmtD(ymd(ws))}`, file: file.name, week: ymd(ws)}, true);
+        DB.putMany('fields', feats.map((f, i) => {
+          const props = {...f.properties}; delete props.styleUrl; delete props.styleHash; delete props.styleMapHash;
+          for (const k in props) if (typeof props[k] === 'object') delete props[k];
+          return {layer: layer.id, name: props.name || `חלקה ${i + 1}`, props, geo: f.geometry, area: geomArea(f.geometry) / 1000, status: 'ממתין', group: '', grower: '', day: '', notes: ''};
+        }));
+        localStorage.setItem('agri.layer', layer.id); this.hidden.clear(); this.fitted = null;
+        toast(`נטענו ${feats.length} שטחים`);
+        this.refresh();
+      } catch (e) { console.error(e); toast('שגיאה בקריאת ' + file.name + ': ' + e.message); }
+    }
+  }
+};
+VIEWS.map = v => MapV.build(v);
+
+DB.load();
+
+/* ================= spray days (יום ריסוס) ================= */
+SCHEMAS.materials = { one: 'חומר', title: 'חומרים ומלאי',
+  fields: [
+    {k:'name', l:'שם החומר', t:'text', req:1},
+    {k:'unit', l:'יחידה', t:'select', o:['ליטר','סמ״ק','ק״ג','גרם','יחידות'], d:'ליטר'},
+    {k:'stock', l:'כמות במלאי (בספירה האחרונה)', t:'number'},
+    {k:'stockDate', l:'תאריך הספירה', t:'date', d: today},
+    {k:'dose', l:'מינון מומלץ ליחידה לדונם', t:'number'},
+    {k:'minStock', l:'התראה כשהמלאי יורד מתחת ל-', t:'number'},
+    {k:'notes', l:'הערות', t:'textarea'}
+  ] };
+const SPRAY_STATUS = ['מתוכנן','בוצע','בוטל'];
+const EQ_PICK = [['drones','רחפנים','רחפן'],['remotes','שלטים','שלט/בקר'],['tablets','טאבלטים','טאבלט'],['vehicles','רכב','רכב']];
+const used = (mat, fromDate) => DB.list('sprays').filter(s => s.status !== 'בוטל' && (!fromDate || s.date >= fromDate))
+  .reduce((a, s) => a + (s.mats || []).filter(x => x.m === mat).reduce((b, x) => b + (+x.q || 0), 0), 0);
+const remaining = m => m.stock === '' || m.stock == null ? null : +m.stock - used(m.name, m.stockDate);
+const sprayFields = s => (s.fieldIds || []).map(id => DB.get('fields', id)).filter(f => f && !f.deleted);
+const sprayDunam = s => s.dunam !== '' && s.dunam != null ? +s.dunam : sprayFields(s).reduce((a, f) => a + f.area, 0);
+const sprayTitle = s => 'ריסוס' + (s.grower ? ' ' + s.grower : '') + (sprayDunam(s) ? ` · ${fmtN(sprayDunam(s), 0)} ד׳` : '');
+
+const WIND_DIR = d => d == null ? '' : ['צפון','צפון-מזרח','מזרח','דרום-מזרח','דרום','דרום-מערב','מערב','צפון-מערב'][Math.round(d / 45) % 8];
+async function fetchWeather(lat, lng) {
+  const u = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code&timezone=auto`;
+  const c = (await (await fetch(u)).json()).current;
+  const code = c.weather_code, cond = code === 0 ? 'בהיר' : code <= 3 ? 'מעונן חלקית' : code <= 48 ? 'ערפל' : code <= 67 ? 'גשם' : code <= 82 ? 'ממטרים' : 'סוער';
+  return {temp: c.temperature_2m, hum: c.relative_humidity_2m, wind: c.wind_speed_10m, gust: c.wind_gusts_10m, dir: WIND_DIR(c.wind_direction_10m), cond, at: nowHM()};
+}
+
+function openSpray(rec = {}) {
+  const isNew = !rec.id;
+  const s = {status: 'מתוכנן', date: today(), fieldIds: [], workers: [], drones: [], remotes: [], tablets: [], vehicles: [], mats: [], wx: {}, ...rec};
+  s.mats = s.mats.map(x => ({...x})); s.wx = {...s.wx};
+  const box = $('#modalBox');
+  const lay = MapV.activeLayer();
+  let fq = '';
+  const pick = (key, opts) => `<div class="row picks" data-pick="${key}">${opts.map(o => { const off = key !== 'workers' && !available(o) && !s[key].includes(o); return `<button type="button" class="tog ${s[key].includes(o) ? 'on' : ''}" data-v="${esc(o)}" ${off ? 'disabled title="בתיקון"' : ''}>${esc(o)}${off ? ' · בתיקון' : ''}</button>`; }).join('')}
+      <button type="button" class="tog add" data-new="${key}">+ חדש</button></div>`;
+  const eqNames = type => DB.list('equipment').filter(e => e.type === type).map(e => e.name).sort((a, b) => a.localeCompare(b, 'he', {numeric: true}));
+  const fieldsBox = () => {
+    if (!lay) return '<div class="muted">אין מפה שבועית. אפשר לכתוב שטחים בהערות ולמלא דונם ידנית.</div>';
+    const gk = MapV.groupKey(), groups = {};
+    const all = DB.list('fields').filter(f => f.layer === lay.id || s.fieldIds.includes(f.id));
+    for (const f of all) if (!fq || (f.name + MapV.groupOf(f, gk)).includes(fq)) (groups[MapV.groupOf(f, gk)] ||= []).push(f);
+    return `<input type="search" placeholder="חיפוש חלקה / קבוצה" data-fq value="${esc(fq)}" style="margin-bottom:6px">
+      <div class="fbox">${Object.keys(groups).sort((a, b) => a.localeCompare(b, 'he', {numeric: true})).map(g => { const gf = groups[g], allOn = gf.every(f => s.fieldIds.includes(f.id)); return `
+        <div class="fg"><label class="chk"><input type="checkbox" data-grp="${esc(g)}" ${allOn ? 'checked' : ''}><b>${esc(g)}</b><span class="muted">${fmtN(gf.reduce((a, f) => a + f.area, 0), 0)} ד׳</span></label>
+        ${gf.map(f => `<label class="chk sub"><input type="checkbox" data-fid="${esc(f.id)}" ${s.fieldIds.includes(f.id) ? 'checked' : ''}>${esc(f.name)}<span class="muted">${fmtN(f.area)} ד׳ ${f.status !== 'ממתין' ? '· ' + esc(f.status) : ''}</span></label>`).join('')}</div>`; }).join('') || '<div class="muted">לא נמצא</div>'}</div>`;
+  };
+  const autoDun = () => sprayFields({...s, dunam: ''}).reduce((a, f) => a + f.area, 0);
+  const matRows = () => {
+    const mats = DB.list('materials').sort((a, b) => a.name.localeCompare(b.name, 'he'));
+    const dun = s.dunam !== '' && s.dunam != null ? +s.dunam : autoDun();
+    return s.mats.map((x, i) => { const m = mats.find(m => m.name === x.m); const rem = m && remaining(m);
+      return `<div class="mrow"><select data-mi="${i}" data-mk="m"><option value="">— חומר —</option>${mats.map(m => `<option ${m.name === x.m ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
+        <input type="number" step="any" inputmode="decimal" placeholder="כמות ליום" data-mi="${i}" data-mk="q" value="${esc(x.q ?? '')}">
+        <span class="muted">${esc(m?.unit || '')}${dun && x.q ? ` · ${fmtN(x.q / dun, 2)}/ד׳` : ''}${rem != null ? ` · במלאי ${fmtN(rem)}` : ''}</span>
+        <button type="button" class="btn sm danger" data-mdel="${i}" aria-label="הסרה">✕</button></div>`; }).join('') +
+      `<div class="row"><button type="button" class="btn sm" data-madd>+ שורת חומר</button><button type="button" class="btn sm" data-mnew>+ חומר חדש לרשימה</button></div>`;
+  };
+  const w = s.wx;
+  const draw = () => {
+    box.innerHTML = `<h2>${isNew ? 'יום ריסוס חדש' : 'יום ריסוס'}</h2>
+      <div class="two"><label>תאריך *<input type="date" name="date" value="${esc(s.date)}"></label><label>שעת התחלה<input type="time" name="time" value="${esc(s.time || '')}"></label></div>
+      <div class="two"><label>סטטוס<select name="status">${SPRAY_STATUS.map(o => `<option ${o === s.status ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+        <label>מגדל / לקוח<input name="grower" value="${esc(s.grower || '')}"></label></div>
+      <fieldset><legend>שטחים</legend>${(() => { const dn = sprayFields(s).filter(f => f.status === 'בוצע' && (isNew || f.doneAt !== s.date)); return dn.length ? `<div class="donebar warn">שימו לב: ${dn.length} מהחלקות שנבחרו כבר רוססו (${dn.map(f => esc(f.name) + ' ' + fmtD(f.doneAt)).join(', ')})</div>` : ''; })()}${fieldsBox()}
+        <label style="margin-top:8px">סה״כ דונם <span class="muted">(מחושב: ${fmtN(autoDun())}; אפשר לשנות)</span><input type="number" step="any" inputmode="decimal" name="dunam" value="${esc(s.dunam ?? '')}" placeholder="${fmtN(autoDun(), 1)}"></label>
+        <label>שטחים נוספים / הערה<input name="areasNote" value="${esc(s.areasNote || '')}"></label></fieldset>
+      <fieldset><legend>צוות</legend><div class="lbl">מרססים</div>${pick('workers', workerOpts().sort((a, b) => a.localeCompare(b, 'he')))}</fieldset>
+      <fieldset><legend>ציוד</legend>${EQ_PICK.map(([k, l, type]) => `<div class="lbl">${l}</div>${pick(k, eqNames(type))}`).join('')}</fieldset>
+      <fieldset><legend>חומרים (כמות מוקצית ליום)</legend>${matRows()}
+        <label style="margin-top:8px">נפח תרסיס (ליטר לדונם)<input type="number" step="any" inputmode="decimal" name="vol" value="${esc(s.vol ?? '')}"></label></fieldset>
+      <fieldset><legend>מזג אוויר</legend>
+        <div class="row" style="margin-bottom:8px"><button type="button" class="btn sm acc" data-wx>משיכת מזג אוויר עכשיו</button><span class="muted">${w.at ? 'נמשך ב-' + esc(w.at) : ''}</span></div>
+        <div class="two"><label>רוח (קמ״ש)<input type="number" step="any" name="wx.wind" value="${esc(w.wind ?? '')}"></label><label>משבים (קמ״ש)<input type="number" step="any" name="wx.gust" value="${esc(w.gust ?? '')}"></label></div>
+        <div class="two"><label>כיוון רוח<input name="wx.dir" value="${esc(w.dir ?? '')}"></label><label>טמפ׳ (°C)<input type="number" step="any" name="wx.temp" value="${esc(w.temp ?? '')}"></label></div>
+        <div class="two"><label>לחות (%)<input type="number" step="any" name="wx.hum" value="${esc(w.hum ?? '')}"></label><label>מצב<input name="wx.cond" value="${esc(w.cond ?? '')}" list="condList"></label></div>
+        <datalist id="condList"><option value="בהיר"><option value="מעונן חלקית"><option value="מעונן"><option value="ערפל"><option value="גשם"></datalist>
+        ${+w.wind > 15 || +w.gust > 25 ? '<div class="chip s-bad">רוח חזקה: שקלו לדחות</div>' : ''}</fieldset>
+      <label>הערות<textarea name="notes">${esc(s.notes || '')}</textarea></label>
+      <label class="chk"><input type="checkbox" name="markDone" ${s.status === 'בוצע' ? 'checked' : ''}>לסמן את החלקות שנבחרו כ"בוצע" במפה</label>
+      <div class="row" style="position:sticky;bottom:-18px;background:var(--card);padding:10px 0">
+        <button class="btn pri" type="submit">שמירה</button><button class="btn" type="button" data-x="cancel">ביטול</button><span class="sp"></span>
+        ${isNew ? '' : '<button class="btn" type="button" data-dup>שכפול ליום אחר</button><button class="btn danger" type="button" data-x="del">מחיקה</button>'}</div>`;
+  };
+  const grab = () => { // keep typed values before redraw
+    for (const el of box.querySelectorAll('[name]')) {
+      if (el.name === 'markDone') continue;
+      const v = el.type === 'number' ? (el.value === '' ? '' : +el.value) : el.value;
+      if (el.name.startsWith('wx.')) s.wx[el.name.slice(3)] = v; else s[el.name] = v;
+    }
+  };
+  const redraw = () => { const st = box.scrollTop; grab(); draw(); box.scrollTop = st; };
+  draw();
+  box.oninput = e => {
+    const t = e.target;
+    if ('fq' in t.dataset) { fq = t.value; const st = box.scrollTop; grab(); draw(); box.scrollTop = st; const n = $('[data-fq]', box); n.focus(); n.setSelectionRange(fq.length, fq.length); }
+    if (t.dataset.mi != null) { s.mats[+t.dataset.mi][t.dataset.mk] = t.dataset.mk === 'q' ? (t.value === '' ? '' : +t.value) : t.value; if (t.tagName === 'SELECT') redraw(); }
+  };
+  box.onchange = e => {
+    const t = e.target;
+    if (t.dataset.fid) { const id = t.dataset.fid; s.fieldIds = t.checked ? [...new Set([...s.fieldIds, id])] : s.fieldIds.filter(x => x !== id); redraw(); }
+    if (t.dataset.grp != null) { const ids = DB.list('fields').filter(f => (f.layer === lay?.id || s.fieldIds.includes(f.id)) && MapV.groupOf(f, MapV.groupKey()) === t.dataset.grp).map(f => f.id);
+      s.fieldIds = t.checked ? [...new Set([...s.fieldIds, ...ids])] : s.fieldIds.filter(x => !ids.includes(x)); redraw(); }
+    if (t.dataset.mi != null && t.dataset.mk === 'q') redraw();
+  };
+  box.onclick = async e => {
+    const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
+    if (d.v != null) {
+      const k = t.parentElement.dataset.pick, on = !s[k].includes(d.v);
+      s[k] = on ? [...s[k], d.v] : s[k].filter(x => x !== d.v);
+      const pr = pairOf(d.v), pk = k === 'drones' ? 'remotes' : k === 'remotes' ? 'drones' : null;
+      if (pr && pk && available(pr)) { s[pk] = on ? [...new Set([...s[pk], pr])] : s[pk].filter(x => x !== pr); redraw(); } else t.classList.toggle('on');
+    }
+    else if (d.new) {
+      const k = d.new, wrap = t.parentElement;
+      t.outerHTML = `<input class="inl" placeholder="שם" aria-label="שם חדש"><button type="button" class="tog on" data-newok="${k}">הוסף</button>`;
+      $('.inl', wrap).focus();
+    }
+    else if (d.newok) {
+      const k = d.newok, name = $('.inl', t.parentElement).value.trim(); if (!name) return;
+      if (k === 'workers') DB.put('workers', {name, role: 'מטיס'}, true);
+      else DB.put('equipment', {name, type: EQ_PICK.find(x => x[0] === k)[2], status: 'תקין'}, true);
+      s[k] = [...s[k], name]; redraw();
+    }
+    else if ('madd' in d) { s.mats.push({m: '', q: ''}); redraw(); }
+    else if (d.mdel) { s.mats.splice(+d.mdel, 1); redraw(); }
+    else if ('mnew' in d) {
+      t.outerHTML = `<input class="inl" placeholder="שם החומר"><select class="inl2">${SCHEMAS.materials.fields[1].o.map(o => `<option>${o}</option>`).join('')}</select><button type="button" class="btn sm pri" data-mnewok>הוסף</button>`;
+    }
+    else if ('mnewok' in d) {
+      const name = $('.inl', t.parentElement).value.trim(); if (!name) return;
+      DB.put('materials', {name, unit: $('.inl2', t.parentElement).value, stock: '', stockDate: today()}, true);
+      s.mats.push({m: name, q: ''}); redraw();
+    }
+    else if ('wx' in d) {
+      t.textContent = 'טוען…';
+      try {
+        const f = sprayFields(s)[0]; let c = {lat: 32.18, lng: 34.91};
+        if (f) c = L.geoJSON(f.geo).getBounds().getCenter();
+        grab(); Object.assign(s.wx, await fetchWeather(c.lat.toFixed(3), c.lng.toFixed(3))); redraw(); toast('מזג האוויר עודכן');
+      } catch (err) { console.error(err); t.textContent = 'משיכת מזג אוויר עכשיו'; toast('אין חיבור לשירות מזג האוויר'); }
+    }
+    else if ('dup' in d) { grab(); const c = {...s, id: undefined, created_at: undefined, status: 'מתוכנן', wx: {}, date: today()}; delete c.id; delete c.created_at; closeModal(); openSpray(c); toast('שוכפל. בחרו תאריך ושמרו'); }
+    else if (d.x === 'cancel') closeModal();
+    else if (d.x === 'del') confirmBox('למחוק את יום הריסוס?', () => { DB.del('sprays', s.id); toast('נמחק'); });
+  };
+  box.onsubmit = e => {
+    e.preventDefault(); grab();
+    if (!s.date) return toast('חסר תאריך');
+    const markDone = box.querySelector('[name=markDone]').checked;
+    s.mats = s.mats.filter(x => x.m);
+    closeModal();
+    DB.put('sprays', s, true);
+    if (markDone) DB.putMany('fields', sprayFields(s).filter(f => f.status !== 'בוצע').map(f => ({...f, status: 'בוצע', doneAt: s.date})));
+    else render();
+    const low = s.mats.map(x => DB.list('materials').find(m => m.name === x.m)).filter(m => m && m.minStock !== '' && m.minStock != null && remaining(m) != null && remaining(m) < +m.minStock);
+    toast(low.length ? 'נשמר. מלאי נמוך: ' + low.map(m => m.name).join(', ') : 'נשמר');
+  };
+  $('#modal').hidden = false;
+}
+
+VIEWS.sprays = v => {
+  const mode = UI.sMode || 'month';
+  const from = mode === 'week' ? ymd(weekStart()) : mode === 'month' ? today().slice(0, 8) + '01' : '0';
+  const list = DB.list('sprays').filter(s => s.date >= from).sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
+  const done = list.filter(s => s.status === 'בוצע');
+  const totD = done.reduce((a, s) => a + sprayDunam(s), 0);
+  const mt = {}; for (const s of done) for (const x of s.mats || []) mt[x.m] = (mt[x.m] || 0) + (+x.q || 0);
+  const unit = n => DB.list('materials').find(m => m.name === n)?.unit || '';
+  v.innerHTML = `<div class="head"><h2>יומן ריסוס</h2>
+      <div class="filters" style="margin:0">${[['week','השבוע'],['month','החודש'],['all','הכל']].map(([k, l]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <button class="btn" data-csv>ייצוא לאקסל</button><button class="btn pri" data-add>+ יום ריסוס</button></div>
+    <div class="stats" style="margin-bottom:14px"><div class="card stat"><b>${done.length}</b>ימים שבוצעו</div><div class="card stat"><b>${fmtN(totD, 0)}</b>דונם רוססו</div>
+      ${Object.entries(mt).map(([n, q]) => `<div class="card stat"><b>${fmtN(q)}</b>${esc(n)} (${esc(unit(n))})</div>`).join('')}</div>
+    ${list.length ? `<div class="grid">${list.map(s => `<div class="card click" data-id="${esc(s.id)}">
+      <div class="row">${chip(s.status, {'מתוכנן':'s-wait','בוצע':'s-done','בוטל':'s-bad'}[s.status])}<span class="sp"></span><span class="muted">${fmtD(s.date)} ${esc(s.time || '')}</span></div>
+      <h3 style="margin-top:8px">${esc(sprayTitle(s))}</h3>
+      <div class="muted">${sprayFields(s).length} חלקות${s.areasNote ? ' · ' + esc(s.areasNote) : ''}</div>
+      <div class="muted">${[s.workers.join(', '), s.drones.join(', '), s.vehicles.join(', ')].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="muted">${(s.mats || []).map(x => `${esc(x.m)} ${fmtN(+x.q || 0)} ${esc(unit(x.m))}`).join(' · ')}</div>
+      ${s.wx?.wind !== '' && s.wx?.wind != null ? `<div class="muted">רוח ${fmtN(s.wx.wind)} קמ״ש ${esc(s.wx.dir || '')}${s.wx.temp !== '' && s.wx.temp != null ? ' · ' + fmtN(s.wx.temp) + '°' : ''}</div>` : ''}
+    </div>`).join('')}</div>` : '<div class="empty">אין ימי ריסוס בתקופה</div>'}`;
+  v.onclick = e => {
+    const t = e.target.closest('[data-m],[data-add],[data-csv],[data-id]'); if (!t) return; const d = t.dataset;
+    if (d.m) { UI.sMode = d.m; render(); }
+    else if ('add' in d) openSpray();
+    else if ('csv' in d) {
+      const rows = [['תאריך','שעה','סטטוס','מגדל','חלקות','דונם','מרססים','רחפנים','שלטים','טאבלטים','רכב','חומרים','נפח ל/ד׳','רוח','משבים','כיוון','טמפ׳','לחות','מצב','הערות'],
+        ...list.map(s => [s.date, s.time, s.status, s.grower, sprayFields(s).map(f => f.name).join('; ') + (s.areasNote ? '; ' + s.areasNote : ''), fmtN(sprayDunam(s), 2), s.workers.join('; '), s.drones.join('; '), s.remotes.join('; '), s.tablets.join('; '), s.vehicles.join('; '),
+          (s.mats || []).map(x => `${x.m} ${x.q} ${unit(x.m)}`).join('; '), s.vol, s.wx?.wind, s.wx?.gust, s.wx?.dir, s.wx?.temp, s.wx?.hum, s.wx?.cond, s.notes])];
+      download(`יומן-ריסוס-${today()}.csv`, '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
+    }
+    else if (d.id) openSpray(DB.get('sprays', d.id));
+  };
+};
+
+VIEWS.materials = v => listView(v, 'materials', m => { const r = remaining(m), low = r != null && m.minStock !== '' && m.minStock != null && r < +m.minStock; return `
+  <div class="row"><h3 class="sp" style="margin:0">${esc(m.name)}</h3>${low ? chip('מלאי נמוך', 's-bad') : ''}</div>
+  <div style="font-size:26px;font-weight:800;margin-top:6px">${r != null ? fmtN(r) : '—'} <span class="muted">${esc(m.unit || '')} במלאי</span></div>
+  <div class="muted">${m.stock !== '' && m.stock != null ? `ספירה ${fmtD(m.stockDate)}: ${fmtN(+m.stock)} · נוצל מאז ${fmtN(used(m.name, m.stockDate))}` : 'לא הוזנה כמות במלאי'}</div>
+  <div class="muted">${m.dose ? `מינון מומלץ ${fmtN(m.dose, 2)} ${esc(m.unit)}/ד׳` : ''}</div>`; },
+  {extraHead: '<span class="muted">המלאי יורד אוטומטית לפי ימי הריסוס</span>'});
+
+/* ================= faults (תקלות) ================= */
+const pairOf = name => { if (!name) return ''; const eq = DB.list('equipment'); const e = eq.find(x => x.name === name); return e?.pair || eq.find(x => x.pair === name)?.name || ''; };
+const openFaults = () => DB.list('faults').filter(f => f.status !== 'תוקנה');
+const available = name => { const e = DB.list('equipment').find(x => x.name === name); if (e && ['בתיקון','לא תקין'].includes(e.status)) return false; return !openFaults().some(f => f.item === name || f.pairItem === name); };
+const FAULT_TYPES = ['רחפן','שלט/בקר','רכב','טאבלט','סוללה','מטען','גנרטור','מיכל/משאבה','אחר'];
+const setEqStatus = (name, st) => { const e = DB.list('equipment').find(x => x.name === name); if (e && e.status !== st) DB.put('equipment', {...e, status: st}, true); };
+async function shrink(file, max = 1280) {
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', .72);
+}
+function openFault(rec = {}) {
+  const isNew = !rec.id;
+  const f = {date: today(), status: 'פתוחה', type: 'רחפן', item: '', photos: [], reporter: localStorage.getItem('agri.me') || '', ...rec};
+  f.photos = [...(f.photos || [])];
+  const box = $('#modalBox');
+  const draw = () => {
+    const items = DB.list('equipment').filter(e => e.type === f.type).map(e => e.name).sort((a, b) => a.localeCompare(b, 'he', {numeric: true}));
+    const pr = pairOf(f.item);
+    box.innerHTML = `<h2>${isNew ? 'דיווח תקלה' : 'תקלה'}</h2>
+      <div class="two"><label>תאריך<input type="date" name="date" value="${esc(f.date)}"></label>
+        <label>מדווח<select name="reporter"><option value="">—</option>${workerOpts().map(w => `<option ${w === f.reporter ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label></div>
+      <div class="lbl">מה התקלקל</div>
+      <div class="row picks">${FAULT_TYPES.map(t => `<button type="button" class="tog ${t === f.type ? 'on' : ''}" data-type="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+      <div class="lbl">איזה מספר</div>
+      <div class="row picks">${items.map(n => `<button type="button" class="tog ${n === f.item ? 'on' : ''}" data-item="${esc(n)}">${esc(n)}</button>`).join('') || '<span class="muted">אין פריטים מהסוג הזה בציוד</span>'}
+        <button type="button" class="tog add" data-newitem>+ חדש</button></div>
+      ${pr ? `<div class="donebar warn">${esc(f.item)} ו-${esc(pr)} עובדים כזוג, ולכן שניהם יורדו מהמאגר עד שהתקלה תתוקן</div>` : ''}
+      <label>פירוט התקלה *<textarea name="desc" placeholder="מה קרה, מתי, מה כבר נבדק">${esc(f.desc || '')}</textarea></label>
+      <div class="lbl">תמונות</div>
+      <div class="row">${f.photos.map((p, i) => `<div class="ph"><img src="${p}" alt="תמונת תקלה ${i + 1}"><button type="button" data-delph="${i}" aria-label="מחיקת תמונה">✕</button></div>`).join('')}
+        <label class="btn" style="cursor:pointer">+ תמונה<input type="file" accept="image/*" capture="environment" multiple hidden data-photo></label></div>
+      ${isNew ? '' : `<div class="two"><label>סטטוס<select name="status">${['פתוחה','בטיפול','תוקנה'].map(o => `<option ${o === f.status ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+        <label>מי מטפל<input name="handler" value="${esc(f.handler || '')}"></label></div>
+        <label>מה תוקן<textarea name="fixNote">${esc(f.fixNote || '')}</textarea></label>`}
+      <div class="row" style="position:sticky;bottom:-18px;background:var(--card);padding:10px 0">
+        <button class="btn pri" type="submit">${isNew ? 'שליחה למאגר תקלות' : 'שמירה'}</button><button class="btn" type="button" data-x="cancel">ביטול</button><span class="sp"></span>
+        ${!isNew && f.status !== 'תוקנה' ? '<button class="btn acc" type="button" data-fixed>✓ תוקן</button>' : ''}
+        ${isNew ? '' : '<button class="btn danger" type="button" data-x="del">מחיקה</button>'}</div>`;
+  };
+  const grab = () => { for (const el of box.querySelectorAll('[name]')) f[el.name] = el.value; };
+  draw();
+  box.onchange = async e => {
+    if (!('photo' in e.target.dataset)) return;
+    grab(); toast('מעבד תמונה…');
+    for (const file of e.target.files) try { f.photos.push(await shrink(file)); } catch { toast('לא ניתן לקרוא את התמונה'); }
+    draw();
+  };
+  box.onclick = e => {
+    const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
+    if (d.type) { grab(); f.type = d.type; f.item = ''; draw(); }
+    else if (d.item != null) { grab(); f.item = d.item; draw(); }
+    else if ('newitem' in d) { t.outerHTML = `<input class="inl" placeholder="שם / מספר"><button type="button" class="tog on" data-newok>הוסף</button>`; $('.inl', box).focus(); }
+    else if ('newok' in d) { const n = $('.inl', box).value.trim(); if (!n) return; grab(); DB.put('equipment', {name: n, type: f.type, status: 'תקין'}, true); f.item = n; draw(); }
+    else if (d.delph) { grab(); f.photos.splice(+d.delph, 1); draw(); }
+    else if ('fixed' in d) { grab(); f.status = 'תוקנה'; box.requestSubmit(); }
+    else if (d.x === 'cancel') closeModal();
+    else if (d.x === 'del') confirmBox('למחוק את התקלה?', () => { DB.del('faults', f.id); refreshEq(f); });
+  };
+  box.onsubmit = e => {
+    e.preventDefault(); grab();
+    if (!f.desc?.trim()) return toast('חסר פירוט התקלה');
+    if (!f.item && f.type !== 'אחר') return toast('בחרו איזה ' + f.type);
+    f.pairItem = pairOf(f.item);
+    if (f.status === 'תוקנה' && !f.fixedAt) f.fixedAt = today();
+    closeModal(); DB.put('faults', f, true); refreshEq(f);
+    toast(f.status === 'תוקנה' ? `${f.item}${f.pairItem ? ' + ' + f.pairItem : ''} חזרו למאגר` : `נשלח למאגר. ${f.item}${f.pairItem ? ' + ' + f.pairItem : ''} הורדו משיבוץ`);
+  };
+  $('#modal').hidden = false;
+}
+function refreshEq(f) { // equipment status follows open faults
+  for (const n of [f.item, f.pairItem].filter(Boolean)) setEqStatus(n, openFaults().some(x => x.item === n || x.pairItem === n) ? 'בתיקון' : 'תקין');
+  render();
+}
+VIEWS.faults = v => {
+  const mode = UI.fMode || 'open';
+  const list = DB.list('faults').filter(f => mode === 'all' || (mode === 'open' ? f.status !== 'תוקנה' : f.status === 'תוקנה'))
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.created_at.localeCompare(a.created_at));
+  const cls = {'פתוחה':'s-bad','בטיפול':'s-warn','תוקנה':'s-done'};
+  const pool = DB.list('equipment').filter(e => ['רחפן','שלט/בקר'].includes(e.type));
+  v.innerHTML = `<div class="head"><h2>תקלות</h2>
+      <div class="filters" style="margin:0">${[['open','פתוחות'],['fixed','תוקנו'],['all','הכל']].map(([k, l]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <button class="btn pri" data-add>+ דיווח תקלה</button></div>
+    ${pool.length ? `<div class="card" style="margin-bottom:14px"><h3>מאגר רחפנים ושלטים ליום עבודה</h3><div class="row">${pool.sort((a, b) => a.name.localeCompare(b.name, 'he', {numeric: true})).map(e => `<span class="chip ${available(e.name) ? 's-ok' : 's-bad'}">${esc(e.name)}${available(e.name) ? '' : ' · בתיקון'}</span>`).join('')}</div></div>` : ''}
+    ${list.length ? `<div class="grid">${list.map(f => `<div class="card click" data-id="${esc(f.id)}">
+      <div class="row">${chip(f.status, cls[f.status])}<span class="chip">${esc(f.type)}</span><span class="sp"></span><span class="muted">${fmtD(f.date)}</span></div>
+      <h3 style="margin-top:8px">${esc(f.item || f.type)}${f.pairItem ? ` <span class="muted">+ ${esc(f.pairItem)}</span>` : ''}</h3>
+      ${f.photos?.[0] ? `<img class="thumb" src="${f.photos[0]}" alt="">` : ''}
+      <div class="clip">${esc(f.desc || '')}</div>
+      <div class="muted">${f.reporter ? 'דיווח: ' + esc(f.reporter) : ''}${f.fixedAt ? ' · תוקן ' + fmtD(f.fixedAt) : ''}</div>
+      ${f.status !== 'תוקנה' ? `<div class="row" style="margin-top:8px"><button class="btn sm acc" data-fix="${esc(f.id)}">✓ סמן כתוקן</button></div>` : ''}
+    </div>`).join('')}</div>` : `<div class="empty">${mode === 'open' ? 'אין תקלות פתוחות' : 'אין תקלות'}</div>`}`;
+  v.onclick = e => {
+    const t = e.target.closest('[data-m],[data-add],[data-fix],[data-id]'); if (!t) return; const d = t.dataset;
+    if (d.m) { UI.fMode = d.m; render(); }
+    else if ('add' in d) openFault();
+    else if (d.fix) { const f = DB.get('faults', d.fix); confirmBox(`לסמן את "${f.item || f.type}" כתוקן ולהחזיר למאגר?`, () => { const n = {...f, status: 'תוקנה', fixedAt: today()}; DB.put('faults', n, true); refreshEq(n); toast('חזר למאגר'); }); }
+    else if (d.id) openFault(DB.get('faults', d.id));
+  };
+};
+
+/* ================= pre-departure checklist ================= */
+const DEFAULT_CHECK = ['סוללות טעונות וספורות','מדחפים וזרועות תקינים, בלי סדקים','מיכל, משאבה ופיות נקיים ותקינים','שלטים טעונים ומצומדים לרחפנים','טאבלטים טעונים עם מפת השבוע','חומרי ריסוס הועמסו לפי ההקצאה','גנרטור ודלק','ציוד מגן: כפפות, מסכה, משקפיים','ערכת עזרה ראשונה ומים','רכב: דלק, שמן ותקינות'];
+const checkItems = () => DB.get('config', 'checklist')?.items || DEFAULT_CHECK;
+const me = () => { try { return localStorage.getItem('agri.me') || ''; } catch { return ''; } };
+const doneCheck = (w, d = today()) => DB.list('checks').find(c => c.worker === w && c.date === d);
+function needCheck() {
+  let skip; try { skip = localStorage.getItem('agri.skip'); } catch {}
+  return workerOpts().length > 0 && skip !== today() && !(me() && doneCheck(me()));
+}
+VIEWS.check = v => {
+  const who = me(), workers = workerOpts().sort((a, b) => a.localeCompare(b, 'he'));
+  const items = checkItems(); UI.ticks ||= {};
+  const tk = UI.ticks[today()] ||= {};
+  const done = who && doneCheck(who);
+  const all = items.every((_, i) => tk[i]);
+  const todays = DB.list('checks').filter(c => c.date === today());
+  v.innerHTML = `
+    <div class="hero"><div style="font-size:15px">${new Date().toLocaleDateString('he-IL', {weekday: 'long', day: 'numeric', month: 'long'})}</div>
+      <div style="font-size:28px;font-weight:800;line-height:1.1">${done ? `✓ ${esc(who)} מוכן ליציאה` : 'בדיקה לפני יציאה ליום עבודה'}</div>
+      ${done ? `<div>הבדיקה הושלמה ב-${esc(done.at)}</div>` : `<div class="bar"><i style="width:${items.length ? Object.values(tk).filter(Boolean).length / items.length * 100 : 0}%"></i></div>`}</div>
+    <div class="card" style="margin-bottom:12px"><label class="lbl">מי אני (במכשיר הזה)
+      <select id="meSel"><option value="">— בחרו —</option>${workers.map(w => `<option ${w === who ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label>
+      ${workers.length ? '' : '<div class="muted">קודם מוסיפים עובדים במסך "עובדים ושעות"</div>'}</div>
+    ${done ? '' : `<div class="checklist">${items.map((t, i) => `<button type="button" class="ck ${tk[i] ? 'on' : ''}" data-i="${i}"><span class="box">${tk[i] ? '✓' : ''}</span>${esc(t)}</button>`).join('')}</div>
+      <label class="chk" style="margin:12px 0"><input type="checkbox" id="clockIn" checked> לרשום גם כניסה לשעון נוכחות</label>
+      <div class="row"><button class="btn pri" id="goBtn" ${all && who ? '' : 'disabled'} style="flex:1;min-height:56px;font-size:18px">${who ? (all ? 'יוצאים לעבודה' : `נשארו ${items.filter((_, i) => !tk[i]).length} פריטים לסמן`) : 'בחרו מי אתם'}</button></div>`}
+    <div class="row" style="margin-top:12px"><a class="btn" href="#home" id="skipBtn">${done ? 'להמשיך לאפליקציה' : 'לא יוצא לשטח היום'}</a><span class="sp"></span><button class="btn sm" id="editList">עריכת רשימת הבדיקה</button></div>
+    <h3 style="margin-top:20px">מי סיים בדיקה היום</h3>
+    <ul class="plain card">${workers.map(w => { const c = todays.find(x => x.worker === w); return `<li>${c ? chip('✓ ' + c.at, 's-done') : chip('טרם', 's-wait')}<span class="sp">${esc(w)}</span></li>`; }).join('') || '<li class="muted">אין עובדים</li>'}</ul>`;
+  $('#meSel').onchange = e => { localStorage.setItem('agri.me', e.target.value); render(); };
+  $('#skipBtn').onclick = () => { if (!done) localStorage.setItem('agri.skip', today()); };
+  $('#editList').onclick = () => {
+    const box = $('#modalBox');
+    box.innerHTML = `<h2>רשימת בדיקה לפני יציאה</h2><label>פריט בכל שורה<textarea id="ckTxt" style="min-height:260px">${esc(items.join('\n'))}</textarea></label>
+      <div class="row"><button class="btn pri" type="submit">שמירה</button><button class="btn" type="button" data-n>ביטול</button><span class="sp"></span><button class="btn sm" type="button" data-def>שחזור ברירת מחדל</button></div>`;
+    box.onsubmit = e => { e.preventDefault(); const it = $('#ckTxt').value.split('\n').map(x => x.trim()).filter(Boolean); closeModal(); UI.ticks = {}; DB.put('config', {id: 'checklist', items: it}); toast('הרשימה עודכנה לכולם'); };
+    box.onclick = e => { if ('n' in e.target.dataset) closeModal(); if ('def' in e.target.dataset) $('#ckTxt').value = DEFAULT_CHECK.join('\n'); };
+    $('#modal').hidden = false;
+  };
+  v.onclick = e => {
+    const b = e.target.closest('.ck'); if (b) { tk[b.dataset.i] = !tk[b.dataset.i]; render(); return; }
+    if (e.target.closest('#goBtn')) {
+      DB.put('checks', {date: today(), worker: who, at: nowHM(), items: items.map((t, i) => ({t, ok: !!tk[i]}))}, true);
+      if ($('#clockIn').checked && !DB.list('hours').some(h => h.worker === who && h.date === today() && !h.end)) DB.put('hours', {worker: who, date: today(), start: nowHM(), end: ''}, true);
+      toast('בהצלחה! יום עבודה טוב'); location.hash = 'home';
+    }
+  };
+};
+
+/* ================= go ================= */
+if (needCheck() && route() !== 'check') location.hash = 'check';
+render(true);
+Sync.start();
+document.addEventListener('visibilitychange', () => { if (!document.hidden && needCheck() && route() !== 'check') location.hash = 'check'; });
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}

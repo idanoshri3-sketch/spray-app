@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#15803d">
+<title>ניהול ריסוס</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header id="top">
+  <button id="menuBtn" class="icon" aria-label="תפריט">
+    <svg viewBox="0 0 24 24" width="26" height="26"><path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+  </button>
+  <h1 id="pageTitle">בית</h1>
+  <button id="themeBtn" class="icon" aria-label="מצב יום / לילה" style="font-size:22px">☾</button>
+  <span id="sync" class="sync off" title="סנכרון">מקומי</span>
+</header>
+
+<div id="scrim" hidden></div>
+<nav id="drawer" aria-hidden="true">
+  <div class="brand">
+    <img src="icon.svg" alt="" width="40" height="40">
+    <div><b>ניהול ריסוס</b><small>פרדסים · רחפנים</small></div>
+  </div>
+  <a href="#check"    data-r="check">בדיקה לפני יציאה</a>
+  <a href="#home"     data-r="home">בית</a>
+  <a href="#map"      data-r="map">מפה שבועית</a>
+  <a href="#tasks"    data-r="tasks">משימות</a>
+  <a href="#requests" data-r="requests">בקשות לקוחות</a>
+  <a href="#calendar" data-r="calendar">יומן</a>
+  <a href="#sprays"   data-r="sprays">יומן ריסוס</a>
+  <a href="#materials" data-r="materials">חומרים ומלאי</a>
+  <a href="#equipment" data-r="equipment">ציוד ורחפנים</a>
+  <a href="#faults"   data-r="faults">תקלות</a>
+  <a href="#hours"    data-r="hours">עובדים ושעות</a>
+  <a href="#settings" data-r="settings">הגדרות וסנכרון</a>
+</nav>
+
+<main id="view"></main>
+
+<div id="modal" hidden>
+  <form id="modalBox" novalidate></form>
+</div>
+<div id="toast" hidden></div>
+
+<script src="config.js"></script>
+<script src="lib/leaflet.js"></script>
+<script src="lib/leaflet-rotate.js"></script>
+<script src="lib/togeojson.umd.js"></script>
+<script src="lib/jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
