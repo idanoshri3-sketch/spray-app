@@ -1,5 +1,23 @@
 // English interface. Data stays in Hebrew; only what is shown on screen is translated.
 window.I18N_EN = {
+  "לא נספרים כחלקות": "Not counted as plots",
+  "עיגולים צהובים": "yellow circles",
+  "קווי מתאר": "outlines",
+  "זו חלקה": "This is a plot",
+  "נספר עכשיו כחלקה": "now counts as a plot",
+  "רק החלקה הזו": "This plot only",
+  "הוצאה מהגוש": "Remove from block",
+  "החזרה לגוש": "Return to block",
+  "החלקה חזרה לגוש": "Plot returned to its block",
+  "החלקה הוצאה מהגוש": "Plot removed from its block",
+  "גוש של": "Block of",
+  "מעורב": "Mixed",
+  "חלק מהגוש": "Part of the block",
+  "סוג הסימון": "Shape type",
+  "אוטומטי": "Automatic",
+  "אזור צהוב": "Yellow zone",
+  "קו מתאר": "Outline",
+  "כבר רוסס": "was already sprayed",
   'אין מטיסים משובצים ליום הריסוס של מחר': 'No pilots assigned to tomorrow\'s spray day',
 // ---- sentences
 "ניהול ריסוס": "Spray Manager",

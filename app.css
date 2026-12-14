@@ -403,3 +403,4 @@ body.locked main{margin:0 auto!important;padding-bottom:24px}
 .gbox .btn{min-height:52px;font-size:17px}
 .ico-av{width:44px;height:44px;border-radius:50%;background:var(--green);color:var(--on-green);display:grid;place-items:center;font-weight:800;font-size:20px;flex:none}
 .users li{flex-wrap:wrap;gap:8px}
+.popopen .legend{display:none}
