@@ -307,6 +307,7 @@ function badges() {
     faults: openFaults().length,
     requests: DB.list('requests').filter(x => x.status === 'חדשה').length,
     tasks: DB.list('tasks').filter(t => !['הושלמה','בוטלה'].includes(t.status) && t.due && t.due < today()).length,
+    closes: dueReminders().length,
     materials: DB.list('materials').filter(m => { const r = remaining(m); return r != null && m.minStock !== '' && m.minStock != null && r < +m.minStock; }).length,
   };
   document.querySelectorAll('.bdg[data-b]').forEach(b => { const k = b.dataset.b;
@@ -437,7 +438,8 @@ VIEWS.calendar = v => {
   const sp = DB.list('sprays').filter(x => x.status !== 'בוטל'), ev = DB.list('events'), tk = DB.list('tasks').filter(t => t.due && t.status !== 'בוטלה');
   const sel = UI.calDay || today();
   const dayItems = s => [...sp.filter(x => x.date === s).map(x => ({k: 'sprays', r: x, s: (x.time ? x.time + ' ' : '') + sprayTitle(x), sp: 1})), ...ev.filter(e => e.date === s).sort((a, b) => (a.time || '').localeCompare(b.time || '')).map(e => ({k: 'events', r: e, s: (e.time ? e.time + ' ' : '') + e.title})),
-                         ...tk.filter(t => t.due === s).map(t => ({k: 'tasks', r: t, s: t.title, t: 1}))];
+                         ...tk.filter(t => t.due === s).map(t => ({k: 'tasks', r: t, s: t.title, t: 1})),
+                         ...DB.list('reminders').filter(r => r.date === s && r.status !== 'בוצעה').map(r => ({k: 'reminders', r, s: r.text, t: 1, rm: 1}))];
   v.innerHTML = `
     <div class="head">${I18N.lang === 'en' ? '<button class="btn" data-nav="-1" aria-label="חודש קודם">‹</button>' : '<button class="btn" data-nav="1" aria-label="חודש הבא">›</button>'}
       <h2 style="text-align:center">${base.toLocaleDateString(I18N.loc, {month: 'long', year: 'numeric'})}</h2>
@@ -447,7 +449,7 @@ VIEWS.calendar = v => {
       ${days.map(d => { const s = ymd(d), it = dayItems(s); return `<div class="d ${d.getMonth() !== base.getMonth() ? 'out' : ''} ${s === today() ? 'today' : ''} ${s === sel ? 'sel' : ''}" data-day="${s}"><div class="n">${d.getDate()}</div>${it.slice(0, 3).map(x => `<div class="ev ${x.t ? 't' : x.sp ? 's' : ''}">${esc(x.s)}</div>`).join('')}${it.length > 3 ? `<div class="muted" style="font-size:11px">+${it.length - 3}</div>` : ''}</div>`; }).join('')}
     </div>
     <div class="card" style="margin-top:14px"><div class="row"><h3 class="sp" style="margin:0">${esc(fmtRel(sel))} · ${parseD(sel).toLocaleDateString(I18N.loc, {day: 'numeric', month: 'long'})}</h3><button class="btn sm" data-addday>${ic('plus')}אירוע</button><button class="btn sm pri" data-spray>${ic('plus')}יום ריסוס</button></div>
-      <ul class="plain">${dayItems(sel).map(x => `<li data-k="${x.k}" data-id="${esc(x.r.id)}" style="cursor:pointer">${x.t ? chip('משימה', 's-wait') : x.sp ? chip(x.r.status, {'מתוכנן':'s-info','בוצע':'s-done'}[x.r.status]) : `<span class="chip s-ok">${esc(x.r.type || 'אירוע')}</span>`}<span class="sp">${esc(x.s)}</span></li>`).join('') || '<li class="muted">אין אירועים ביום הזה</li>'}</ul></div>`;
+      <ul class="plain">${dayItems(sel).map(x => `<li data-k="${x.k}" data-id="${esc(x.r.id)}" style="cursor:pointer">${x.rm ? chip('תזכורת', 's-warn') : x.t ? chip('משימה', 's-wait') : x.sp ? chip(x.r.status, {'מתוכנן':'s-info','בוצע':'s-done'}[x.r.status]) : `<span class="chip s-ok">${esc(x.r.type || 'אירוע')}</span>`}<span class="sp">${esc(x.s)}</span></li>`).join('') || '<li class="muted">אין אירועים ביום הזה</li>'}</ul></div>`;
   fab('יום ריסוס', () => openSpray({date: sel}));
   v.onclick = e => {
     const t = e.target.closest('[data-nav],[data-add],[data-spray],[data-addday],[data-day],[data-k]'); if (!t) return;
@@ -764,7 +766,8 @@ SCHEMAS.materials = { one: 'חומר', title: 'חומרים ומלאי',
 const SPRAY_STATUS = ['מתוכנן','בוצע','בוטל'];
 const EQ_PICK = [['drones','רחפנים','רחפן'],['remotes','שלטים','שלט/בקר'],['tablets','טאבלטים','טאבלט'],['vehicles','רכב','רכב']];
 const used = (mat, fromDate) => DB.list('sprays').filter(s => s.status !== 'בוטל' && (!fromDate || s.date >= fromDate))
-  .reduce((a, s) => a + (s.mats || []).filter(x => x.m === mat).reduce((b, x) => b + (+x.q || 0), 0), 0);
+  .reduce((a, s) => a + (s.mats || []).filter(x => x.m === mat).reduce((b, x) => b + (+x.q || 0), 0), 0)
+  - DB.list('closes').filter(c => !fromDate || c.date >= fromDate).reduce((a, c) => a + (c.left || []).filter(x => x.m === mat).reduce((b, x) => b + (+x.q || 0), 0), 0);
 const remaining = m => m.stock === '' || m.stock == null ? null : +m.stock - used(m.name, m.stockDate);
 const sprayFields = s => (s.fieldIds || []).map(id => DB.get('fields', id)).filter(f => f && !f.deleted);
 const sprayDunam = s => s.dunam !== '' && s.dunam != null ? +s.dunam : sprayFields(s).reduce((a, f) => a + f.area, 0);
@@ -1082,6 +1085,7 @@ VIEWS.check = v => {
     <div class="hero"><div style="font-size:15px">${new Date().toLocaleDateString(I18N.loc, {weekday: 'long', day: 'numeric', month: 'long'})}</div>
       <div style="font-size:28px;font-weight:800;line-height:1.1">${done ? `✓ ${esc(who)} מוכן ליציאה` : 'בדיקה לפני יציאה ליום עבודה'}</div>
       ${done ? `<div>הבדיקה הושלמה ב-${esc(done.at)}</div>` : `<div class="bar"><i style="width:${items.length ? Object.values(tk).filter(Boolean).length / items.length * 100 : 0}%"></i></div>`}</div>
+    ${notesCard()}
     <div class="card" style="margin-bottom:12px"><div class="lbl" style="margin-bottom:8px">מי אני (במכשיר הזה)</div>
       <div class="row picks">${workers.map(w => `<button type="button" class="tog ${w === who ? 'on' : ''}" data-me="${esc(w)}">${esc(w)}</button>`).join('')}</div>
       ${workers.length ? '' : '<div class="muted">קודם מוסיפים עובדים במסך "עובדים ושעות"</div>'}</div>
@@ -1102,6 +1106,7 @@ VIEWS.check = v => {
     $('#modal').hidden = false;
   };
   v.onclick = e => {
+    if (remClick(e)) return;
     const mb = e.target.closest('[data-me]'); if (mb) { localStorage.setItem('agri.me', mb.dataset.me); vib(); render(); return; }
     const b = e.target.closest('.ck'); if (b) { vib(); tk[b.dataset.i] = !tk[b.dataset.i]; render(); return; }
     if (e.target.closest('#goBtn')) {
@@ -1109,6 +1114,244 @@ VIEWS.check = v => {
       if ($('#clockIn').checked && !DB.list('hours').some(h => h.worker === who && h.date === today() && !h.end)) DB.put('hours', {worker: who, date: today(), start: nowHM(), end: ''}, true);
       toast('בהצלחה! יום עבודה טוב'); location.hash = 'home';
     }
+  };
+};
+
+/* ================= end of day (סגירת יום) + reminders ================= */
+SCHEMAS.reminders = { one: 'תזכורת', title: 'תזכורות',
+  fields: [
+    {k:'text', l:'מה צריך לזכור', t:'textarea', req:1},
+    {k:'date', l:'להציג מתאריך', t:'date', d: () => nextDay(today())},
+    {k:'who', l:'עבור', t:'select', o: () => ['כולם', ...workerOpts()], d: 'כולם'},
+    {k:'status', l:'סטטוס', t:'select', o: ['פתוחה','בוצעה'], d: 'פתוחה'}
+  ] };
+const nextDay = (d, n = 1) => { const x = parseD(d); x.setDate(x.getDate() + n); if (n === 1 && x.getDay() === 6) x.setDate(x.getDate() + 1); return ymd(x); }; // skip Saturday
+const DEFAULT_END = ['רחפנים נוקו ונשטפו','מיכלים, משאבות ופיות נשטפו','סוללות הוכנסו לטעינה','שלטים וטאבלטים בטעינה','שאריות חומר אוחסנו בארון','רכב: נשאר דלק למחר','ציוד הוחזר ונעול'];
+const endItems = () => DB.get('config', 'endlist')?.items || DEFAULT_END;
+const CARRY_REASONS = ['רוח','גשם','תקלה','אין גישה לשטח','בקשת מגדל','לא הספקנו','אחר'];
+const matUnit = n => DB.list('materials').find(m => m.name === n)?.unit || '';
+const closeOf = (w, d = today()) => w && DB.list('closes').find(c => c.worker === w && c.date === d);
+const dueReminders = (w = me(), d = today()) => DB.list('reminders')
+  .filter(r => r.status !== 'בוצעה' && r.date <= d && (!r.who || r.who === 'כולם' || !w || r.who === w))
+  .sort((a, b) => a.date.localeCompare(b.date));
+const lastHandover = () => DB.list('closes').filter(c => c.handover && c.date >= nextDay(today(), -4) && !(c.worker === me() && c.date === today()))
+  .sort((a, b) => (b.date + (b.at || '')).localeCompare(a.date + (a.at || '')))[0];
+const csvText = rows => '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+
+const remRow = r => `<div class="rem ${r.status === 'בוצעה' ? 'done' : ''}">
+  <button type="button" class="rbox" data-rdone="${esc(r.id)}" aria-label="סמן כבוצע">${r.status === 'בוצעה' ? '✓' : ''}</button>
+  <div class="sp" data-redit="${esc(r.id)}"><div class="rt">${esc(r.text)}</div>
+    <small class="muted">${[fmtRel(r.date), r.who && r.who !== 'כולם' ? 'עבור: ' + r.who : '', r.from ? 'מאת: ' + r.from : ''].filter(Boolean).map(esc).join(' · ')}</small></div></div>`;
+function notesCard() {
+  const rs = dueReminders(), h = lastHandover();
+  if (!rs.length && !h) return '';
+  return `<div class="card notes">
+    <div class="row"><b class="sp">${ic('bell')} תזכורות והודעות</b><a href="#closes" class="muted">הכל</a></div>
+    ${h ? `<div class="hand"><small class="muted">${esc(h.worker)} · סגירת יום ${esc(fmtRel(h.date))}</small><div>${esc(h.handover)}</div></div>` : ''}
+    ${rs.map(remRow).join('')}</div>`;
+}
+function remClick(e) {
+  const a = e.target.closest('[data-rdone]');
+  if (a) {
+    const r = DB.get('reminders', a.dataset.rdone), prev = {...r}, done = r.status !== 'בוצעה';
+    DB.put('reminders', {...r, status: done ? 'בוצעה' : 'פתוחה', doneBy: done ? me() : '', doneAt: done ? today() : ''}); vib();
+    if (done) toast('התזכורת סומנה כבוצעה', () => DB.put('reminders', prev));
+    return true;
+  }
+  const b = e.target.closest('[data-redit]');
+  if (b) { e.preventDefault(); openForm('reminders', {...DB.get('reminders', b.dataset.redit)}); return true; }
+  return false;
+}
+
+function closeText(c) {
+  const T = I18N.t, L = [];
+  L.push(`${T('סגירת יום')} · ${fmtD(c.date)} · ${c.worker}`);
+  L.push(`${fmtN(c.dunam || 0, 0)} ${T('דונם')} · ${c.doneN || 0} ${T('חלקות')} · ${fmtN(c.hours || 0)} ${T('שעות')}`);
+  if (c.carry?.length) L.push(`${T('לא הושלם')}: ` + c.carry.map(x => `${x.name} (${[x.st, x.why].filter(Boolean).map(T).join(', ')})`).join(', '));
+  if (c.fieldNote) L.push(`${T('הערות על השטח')}: ${c.fieldNote}`);
+  if (c.left?.length) L.push(`${T('חזר למלאי')}: ` + c.left.map(x => `${x.m} ${fmtN(x.q)} ${T(matUnit(x.m))}`).join(', '));
+  const miss = endItems().filter(t => !c.ends?.[t]); if (miss.length) L.push(`${T('לא סומן בסיום')}: ${miss.map(T).join(', ')}`);
+  if (c.safety === 'כן') L.push(`⚠️ ${T('אירוע בטיחות')}: ${c.safetyNote || ''}`);
+  if (c.growerNote) L.push(`${T('הערות מהמגדל')}: ${c.growerNote}`);
+  if (c.handover) L.push(`${T('הודעה למטיס הבא')}: ${c.handover}`);
+  const rs = DB.list('reminders').filter(r => r.closeId === c.id);
+  if (rs.length) L.push(`${T('תזכורות')}:\n` + rs.map(r => `• ${fmtD(r.date)}: ${r.text}`).join('\n'));
+  return L.join('\n');
+}
+function shareClose(c) {
+  const text = closeText(c);
+  if (navigator.share) navigator.share({text}).catch(() => {});
+  else open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+}
+
+function openClose(rec = {}) {
+  const isNew = !rec.id;
+  const c = {date: today(), worker: me(), safety: 'לא', ...rec};
+  c.carry = (c.carry || []).map(x => ({...x})); c.left = (c.left || []).map(x => ({...x})); c.ends = {...c.ends};
+  const rem = isNew ? [] : DB.list('reminders').filter(r => r.closeId === c.id && !r.auto).map(r => ({...r}));
+  const removed = [];
+  const box = $('#modalBox');
+  let editEnd = false, clockOut = true, markAll = true, sum = {};
+  const openShift = () => DB.list('hours').find(h => h.worker === c.worker && !h.end && h.start);
+  const daySprays = () => { const all = DB.list('sprays').filter(s => s.date === c.date && s.status !== 'בוטל'); const mine = all.filter(s => s.workers.includes(c.worker)); return mine.length ? mine : all; };
+  const dayFields = sp => [...new Map(sp.flatMap(sprayFields).map(f => [f.id, f])).values()];
+  const draw = () => {
+    const sp = daySprays(), todo = dayFields(sp).filter(f => f.status !== 'בוצע');
+    const doneF = DB.list('fields').filter(f => f.status === 'בוצע' && f.doneAt === c.date);
+    const dun = doneF.reduce((a, f) => a + (f.area || 0), 0) || sp.filter(s => s.status === 'בוצע').reduce((a, s) => a + sprayDunam(s), 0);
+    const hrs = DB.list('hours').filter(h => h.worker === c.worker && h.date === c.date).reduce((a, h) => a + hoursOf(h.end ? h : {...h, end: nowHM()}), 0);
+    sum = {dunam: dun, doneN: doneF.length, hours: hrs, sprayIds: sp.map(s => s.id)};
+    const alloc = {}; for (const s of sp) for (const x of s.mats || []) if (x.m && +x.q) alloc[x.m] = (alloc[x.m] || 0) + +x.q;
+    for (const x of c.left) alloc[x.m] ??= 0;
+    const ends = endItems(), endN = ends.filter(t => c.ends[t]).length;
+    const rest = todo.filter(f => !c.carry.some(x => x.id === f.id)), planned = sp.filter(s => s.status === 'מתוכנן');
+    const sh = openShift(), workers = workerOpts().sort((a, b) => a.localeCompare(b, 'he'));
+    if (c.worker && !workers.includes(c.worker)) workers.push(c.worker);
+    const st = [['cs-s', 'סיכום', 1], ['cs-c', 'לא הושלם', !todo.length || c.carry.length], ['cs-m', 'חומרים', !Object.keys(alloc).length || c.left.length], ['cs-e', 'ציוד', endN === ends.length], ['cs-h', 'העברה', c.handover || rem.length]];
+    box.innerHTML = `<h2>${isNew ? 'סגירת יום' : 'סגירת יום · ' + esc(fmtRel(c.date))}</h2>
+      <div class="steps">${st.map(([id, l, ok]) => `<button type="button" class="${ok ? 'ok' : ''}" data-go="${id}">${ok ? ic('check') : ''}${l}</button>`).join('')}</div>
+      <div class="two"><label>תאריך<input type="date" name="date" value="${esc(c.date)}"></label>
+        <label>מטיס<select name="worker"><option value="">—</option>${workers.map(w => `<option ${w === c.worker ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label></div>
+      <fieldset id="cs-s"><legend>סיכום היום</legend>
+        <div class="sumbar"><span><b>${fmtN(dun, 0)}</b> דונם רוססו</span><span><b>${doneF.length}</b> חלקות סומנו</span><span><b>${fmtN(hrs)}</b> שעות</span></div>
+        ${sp.length ? `<div class="tags">${sp.map(s => `<span class="tag">${ic('drone')}${esc(sprayTitle(s))}</span>`).join('')}</div>` : '<div class="muted">אין יום ריסוס רשום לתאריך הזה</div>'}
+        ${rest.length || planned.length ? `<label class="chk"><input type="checkbox" id="markAll" ${markAll ? 'checked' : ''}><span>לסגור את ימי הריסוס של היום: ${rest.length ? `${rest.length} החלקות שנשארו יסומנו ✓` : ''}${rest.length && planned.length ? ' ו' : ''}${planned.length ? 'יום הריסוס יסומן כבוצע' : ''}</span></label>` : ''}
+      </fieldset>
+      <fieldset id="cs-c"><legend>מה לא הושלם</legend>
+        ${todo.length ? todo.map(f => { const x = c.carry.find(y => y.id === f.id); return `<div class="crow">
+          <div class="row"><b class="sp">${esc(f.name)}</b><span class="muted">${fmtN(f.area)} ד׳</span></div>
+          <div class="row picks">${['הושלם','חלקי','לא רוסס'].map(o => `<button type="button" class="tog sm ${(x ? x.st : 'הושלם') === o ? 'on' : ''}" data-cst="${esc(f.id)}" data-v="${o}">${o}</button>`).join('')}</div>
+          ${x ? `<div class="row picks"><span class="muted">למה?</span>${CARRY_REASONS.map(r => `<button type="button" class="tog sm ${x.why === r ? 'on' : ''}" data-cwhy="${esc(f.id)}" data-v="${esc(r)}">${esc(r)}</button>`).join('')}</div>` : ''}</div>`; }).join('')
+          : '<div class="muted">אין חלקות פתוחות מימי הריסוס של היום</div>'}
+        ${c.carry.length ? `<label class="chk"><input type="checkbox" id="carryRem" ${c.carryRem !== false ? 'checked' : ''}>ליצור תזכורת ליום העבודה הבא להשלים את החלקות</label>` : ''}
+        <label>הערות על השטח<textarea name="fieldNote" placeholder="למשל: שער נעול בכניסה הצפונית, קווי חשמל מעל בלוק 3">${esc(c.fieldNote || '')}</textarea></label>
+      </fieldset>
+      <fieldset id="cs-m"><legend>חומרים שלא נוצלו</legend>
+        ${Object.keys(alloc).length ? Object.entries(alloc).map(([m, q]) => { const x = c.left.find(y => y.m === m); return `<div class="row"><b class="sp">${esc(m)}</b><span class="muted">הוקצה ${fmtN(q)} ${esc(matUnit(m))}</span>
+          <input type="number" step="any" min="0" inputmode="decimal" class="lq" data-lm="${esc(m)}" value="${esc(x?.q ?? '')}" placeholder="0" aria-label="חזר למלאי"></div>`; }).join('') + '<div class="muted">כמות שחזרה לארון מתווספת חזרה למלאי</div>'
+          : '<div class="muted">לא הוקצו חומרים ליום הזה</div>'}
+      </fieldset>
+      <fieldset id="cs-e"><legend>ציוד ובטיחות</legend>
+        ${editEnd ? `<label>פריט בכל שורה<textarea id="endTxt" style="min-height:200px">${esc(ends.join('\n'))}</textarea></label><div class="row"><button type="button" class="btn sm pri" data-saveend>שמירת הרשימה</button><button type="button" class="btn sm" data-defend>שחזור ברירת מחדל</button></div>`
+          : `<div class="checklist">${ends.map((t, i) => `<button type="button" class="ck sm ${c.ends[t] ? 'on' : ''}" data-end="${i}"><span class="box">${c.ends[t] ? '✓' : ''}</span>${esc(t)}</button>`).join('')}</div>
+          <div class="row"><span class="muted sp">${endN} מתוך ${ends.length} סומנו</span><button type="button" class="btn sm" data-editend>עריכת הרשימה</button></div>`}
+        ${openFaults().length ? `<div class="donebar warn">תקלות פתוחות: ${openFaults().map(f => esc(f.item || f.type)).join(', ')}</div>` : ''}
+        <div class="lbl">אירוע בטיחות או כמעט-תאונה?<div class="seg">${['לא','כן'].map(o => `<label><input type="radio" name="safety" value="${o}" ${c.safety === o ? 'checked' : ''}><span>${o}</span></label>`).join('')}</div></div>
+        ${c.safety === 'כן' ? `<label>מה קרה<textarea name="safetyNote">${esc(c.safetyNote || '')}</textarea></label>` : ''}
+      </fieldset>
+      <fieldset id="cs-h"><legend>העברה למטיס הבא ולימים הבאים</legend>
+        <label>הודעה למטיס הבא<textarea name="handover" placeholder="מה חשוב לדעת מחר: מצב ציוד, שטחים בעייתיים, תיאומים">${esc(c.handover || '')}</textarea></label>
+        <label>הערות מהמגדל<textarea name="growerNote" placeholder="בקשות, תלונות, תיאומים עם המגדל">${esc(c.growerNote || '')}</textarea></label>
+        <div class="lbl">תזכורות</div>
+        ${rem.map((r, i) => `<div class="remd"><input class="rt" name="rem.text.${i}" value="${esc(r.text || '')}" placeholder="מה להזכיר"><input type="date" name="rem.date.${i}" value="${esc(r.date)}">
+          <select name="rem.who.${i}">${['כולם', ...workers].map(w => `<option ${w === (r.who || 'כולם') ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select>
+          <button type="button" class="btn sm danger" data-rdel="${i}" aria-label="הסרה">✕</button></div>`).join('')}
+        <div class="row"><button type="button" class="btn sm" data-radd="1">+ תזכורת למחר</button><button type="button" class="btn sm" data-radd="7">+ בעוד שבוע</button></div>
+      </fieldset>
+      ${sh && c.date === today() ? `<label class="chk"><input type="checkbox" id="clockOut" ${clockOut ? 'checked' : ''}>לרשום יציאה ממשמרת (${esc(sh.start)}–${nowHM()})</label>` : ''}
+      ${isNew ? '' : '<div class="row"><span class="sp"></span><button class="btn danger" type="button" data-x="del">מחיקה</button></div>'}
+      <div class="row"><button class="btn pri" type="submit">${ic('check')}סגירת היום</button></div>`;
+  };
+  const grab = () => {
+    for (const el of box.querySelectorAll('[name]')) {
+      const n = el.name;
+      if (n.startsWith('rem.')) { const [, k, i] = n.split('.'); rem[+i][k] = el.value; }
+      else if (el.type === 'radio') { if (el.checked) c[n] = el.value; }
+      else c[n] = el.value;
+    }
+    c.left = [...box.querySelectorAll('[data-lm]')].filter(el => +el.value > 0).map(el => ({m: el.dataset.lm, q: +el.value}));
+    const g = id => box.querySelector('#' + id);
+    if (g('markAll')) markAll = g('markAll').checked;
+    if (g('carryRem')) c.carryRem = g('carryRem').checked;
+    if (g('clockOut')) clockOut = g('clockOut').checked;
+  };
+  draw();
+  box.onchange = e => { if (['date', 'worker', 'safety'].includes(e.target.name)) { grab(); draw(); } };
+  box.onclick = e => {
+    const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
+    if (d.go) { box.querySelector('#' + d.go)?.scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
+    if (d.cst) {
+      grab(); const i = c.carry.findIndex(x => x.id === d.cst);
+      if (d.v === 'הושלם') { if (i >= 0) c.carry.splice(i, 1); }
+      else if (i >= 0) c.carry[i].st = d.v;
+      else c.carry.push({id: d.cst, name: DB.get('fields', d.cst)?.name || '', st: d.v, why: ''});
+      vib(); draw();
+    }
+    else if (d.cwhy) { grab(); const x = c.carry.find(y => y.id === d.cwhy); if (x) x.why = x.why === d.v ? '' : d.v; draw(); }
+    else if (d.end != null) { grab(); const tx = endItems()[+d.end]; c.ends[tx] = !c.ends[tx]; vib(); draw(); }
+    else if ('editend' in d) { grab(); editEnd = true; draw(); }
+    else if ('defend' in d) { $('#endTxt', box).value = DEFAULT_END.join('\n'); }
+    else if ('saveend' in d) { const it = $('#endTxt', box).value.split('\n').map(x => x.trim()).filter(Boolean); grab(); editEnd = false; DB.put('config', {id: 'endlist', items: it}, true); toast('הרשימה עודכנה לכולם'); draw(); }
+    else if (d.radd) { grab(); rem.push({text: '', date: nextDay(c.date, +d.radd), who: 'כולם'}); draw(); box.querySelector(`[name="rem.text.${rem.length - 1}"]`)?.focus(); }
+    else if (d.rdel) { grab(); const [r] = rem.splice(+d.rdel, 1); if (r.id) removed.push(r.id); draw(); }
+    else if (d.x === 'del') confirmBox('למחוק את סגירת היום?', () => { for (const r of DB.list('reminders').filter(r => r.closeId === c.id)) DB.put('reminders', {...r, deleted: true}, true); DB.del('closes', c.id); toast('נמחק'); });
+  };
+  box.onsubmit = e => {
+    e.preventDefault(); grab();
+    if (!c.worker) return toast('בחרו מטיס');
+    if (isNew && closeOf(c.worker, c.date)) return toast(`${c.worker} כבר סגר את ${fmtRel(c.date)}`);
+    Object.assign(c, sum); c.at ||= nowHM();
+    const sp = daySprays();
+    if (markAll) {
+      const carryIds = new Set(c.carry.map(x => x.id));
+      const fs = dayFields(sp).filter(f => f.status !== 'בוצע' && !carryIds.has(f.id));
+      for (const f of fs) DB.put('fields', {...f, status: 'בוצע', doneAt: c.date}, true);
+      for (const s of sp.filter(s => s.status === 'מתוכנן')) DB.put('sprays', {...s, status: 'בוצע'}, true);
+      c.dunam += fs.reduce((a, f) => a + (f.area || 0), 0); c.doneN += fs.length;
+    }
+    for (const x of c.carry) { const f = DB.get('fields', x.id); if (f && x.st === 'חלקי' && f.status !== 'חלקי') DB.put('fields', {...f, status: 'חלקי', doneAt: ''}, true); }
+    const saved = DB.put('closes', c, true);
+    const autoR = DB.list('reminders').find(r => r.closeId === saved.id && r.auto);
+    if (c.carry.length && c.carryRem !== false) {
+      const text = 'להשלים: ' + c.carry.map(x => `${x.name} (${[x.st, x.why].filter(Boolean).join(', ')})`).join(' · ');
+      DB.put('reminders', {status: 'פתוחה', date: nextDay(c.date), who: 'כולם', ...(autoR || {}), text, from: c.worker, closeId: saved.id, auto: 1}, true);
+    } else if (autoR) DB.put('reminders', {...autoR, deleted: true}, true);
+    for (const r of rem) if (r.text?.trim()) DB.put('reminders', {status: 'פתוחה', ...r, text: r.text.trim(), from: r.from || c.worker, closeId: saved.id}, true);
+    for (const id of removed) { const r = DB.get('reminders', id); if (r) DB.put('reminders', {...r, deleted: true}, true); }
+    const sh = openShift(); if (clockOut && sh && c.date === today()) DB.put('hours', {...sh, end: nowHM()}, true);
+    closeModal(true); render(); vib();
+    toast(isNew ? 'היום נסגר. תודה!' : 'נשמר', () => shareClose(DB.get('closes', saved.id)), 'שיתוף');
+  };
+  $('#modal').hidden = false;
+}
+
+const closeCard = c => `<div class="card click lc" data-cid="${esc(c.id)}">
+  <div class="top">${chip(fmtN(c.dunam || 0, 0) + ' ד׳', 's-done')}${c.carry?.length ? chip(c.carry.length + ' לא הושלמו', 's-warn') : ''}${c.safety === 'כן' ? chip('בטיחות', 's-bad') : ''}<span class="when">${esc(fmtRel(c.date))}</span></div>
+  <h3>${esc(c.worker)}${c.at ? ` <span class="muted">${esc(c.at)}</span>` : ''}</h3>
+  ${c.handover ? `<div class="clip">${esc(c.handover)}</div>` : ''}${c.fieldNote ? `<div class="muted clip" style="-webkit-line-clamp:1">${esc(c.fieldNote)}</div>` : ''}
+  <div class="acts"><button class="btn sm" data-share="${esc(c.id)}">${ic('share')}שיתוף</button></div></div>`;
+ROUTES.closes = 'סגירת יום';
+VIEWS.closes = v => {
+  const who = me(), mine = closeOf(who);
+  const all = DB.list('closes').sort((a, b) => (b.date + (b.at || '')).localeCompare(a.date + (a.at || '')));
+  const rMode = UI.rMode || 'open';
+  const rs = DB.list('reminders').filter(r => rMode === 'all' || r.status !== 'בוצעה').sort((a, b) => (a.status === 'בוצעה') - (b.status === 'בוצעה') || a.date.localeCompare(b.date));
+  const ws = ymd(weekStart()), wk = all.filter(c => c.date >= ws);
+  v.innerHTML = `<div class="head"><h2>סגירת יום</h2><button class="btn sm" data-csv>ייצוא לאקסל</button><button class="btn pri hide-m" data-new>${ic('note')}${mine ? 'עריכת הסגירה שלי' : 'סגירת היום'}</button></div>
+    ${mine ? `<div class="donebar">✓ ${esc(who)} סגר את היום ב-${esc(mine.at)}</div>` : ''}
+    <div class="sec"><h3>תזכורות</h3><div class="filters" style="margin:0">${[['open', 'פתוחות'], ['all', 'הכל']].map(([k, l]) => `<button data-rm="${k}" class="${k === rMode ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="card">${rs.map(remRow).join('') || '<div class="muted">אין תזכורות פתוחות</div>'}<div class="row" style="margin-top:8px"><button class="btn sm" data-radd>${ic('plus')}תזכורת</button></div></div>
+    <div class="sec"><h3>יומן סגירות</h3><span class="muted">השבוע: ${wk.length} סגירות · ${fmtN(wk.reduce((a, c) => a + (c.dunam || 0), 0), 0)} דונם</span></div>
+    ${all.length ? `<div class="grid">${all.slice(0, UI.cMore ? 1e4 : 30).map(closeCard).join('')}</div>${all.length > 30 && !UI.cMore ? '<button class="btn" data-more style="margin-top:10px">הצג הכל</button>' : ''}`
+      : `<div class="empty">${ic('note')}<b>עוד אין סגירות יום</b><button class="btn pri" data-new>${ic('plus')}סגירת היום</button></div>`}`;
+  fab(mine ? 'עריכת הסגירה' : 'סגירת היום', () => openClose(mine ? {...mine} : {}));
+  v.onclick = e => {
+    if (remClick(e)) return;
+    const t = e.target.closest('[data-new],[data-csv],[data-rm],[data-radd],[data-share],[data-more],[data-cid]'); if (!t) return; const d = t.dataset;
+    if ('new' in d) openClose(mine ? {...mine} : {});
+    else if (d.rm) { UI.rMode = d.rm; render(); }
+    else if ('radd' in d) openForm('reminders', {from: who});
+    else if (d.share) shareClose(DB.get('closes', d.share));
+    else if ('more' in d) { UI.cMore = 1; render(); }
+    else if ('csv' in d) {
+      const T = I18N.t;
+      const rows = [['תאריך','שעה','מטיס','דונם','חלקות','שעות','לא הושלם','חזר למלאי','ציוד','בטיחות','הערות על השטח','הערות מהמגדל','הודעה למטיס הבא'].map(T),
+        ...all.map(c => [c.date, c.at, c.worker, fmtN(c.dunam || 0, 1), c.doneN, fmtN(c.hours || 0), (c.carry || []).map(x => `${x.name} (${[x.st, x.why].filter(Boolean).map(T).join(', ')})`).join('; '),
+          (c.left || []).map(x => `${x.m} ${x.q}`).join('; '), `${Object.values(c.ends || {}).filter(Boolean).length}/${endItems().length}`,
+          c.safety === 'כן' ? T('כן') + ': ' + (c.safetyNote || '') : T('לא'), c.fieldNote, c.growerNote, c.handover])];
+      download(`${T('סגירת יום').replace(/ /g, '-')}-${today()}.csv`, csvText(rows), 'text/csv');
+    }
+    else if (d.cid) openClose({...DB.get('closes', d.cid)});
   };
 };
 
@@ -1178,14 +1421,19 @@ VIEWS.home = v => {
     ...svc.map(e => ({c: 'o', i: 'box', t: (I18N.lang === 'en' ? 'Service: ' : 'טיפול ל') + e.name, s: fmtRel(e.nextService), h: '#equipment'})),
     ...DB.list('requests').filter(r => r.status === 'חדשה').map(r => ({c: 'b', i: 'inbox', t: `בקשה חדשה: ${r.grower}`, s: [r.place, r.dunam && r.dunam + ' ד׳', fmtRel(r.date)].filter(Boolean).join(' · '), h: '#requests'}))];
   let wxd; try { wxd = JSON.parse(localStorage.getItem('agri.wx'))?.d; } catch {}
+  const closed = closeOf(who);
+  const wantClose = who && !closed && !needCk && hr >= 11 && (onShift || todays.some(s => !s.workers.length || s.workers.includes(who)));
   v.innerHTML = `
     <div class="hello"><div class="sp"><h2>${greet}${who ? ', ' + esc(who) : ''}</h2><div class="muted">${new Date().toLocaleDateString(I18N.loc, {weekday: 'long', day: 'numeric', month: 'long'})}</div></div></div>
     ${installBanner()}
     <div id="wxBox" class="wxwrap">${wxHtml(wxd)}</div>
+    ${notesCard()}
+    ${wantClose ? `<a class="banner g" href="#" data-close>${ic('note')}<div style="flex:1">סגירת יום<small>מה לא הושלם, חומרים, הודעות ותזכורות למחר</small></div>${ic('chev')}</a>` : ''}
     ${needCk ? `<a class="banner" href="#check" style="margin-top:12px">${ic('clip')}<div style="flex:1">בדיקה לפני יציאה<small>${who ? `${ticked} מתוך ${ck.length} סומנו` : 'בחרו מי אתם והתחילו'}</small><div class="bar"><i style="width:${ticked / ck.length * 100}%"></i></div></div>${ic('chev')}</a>` : ''}
     <div class="sec"><h3>העבודה של היום</h3><a href="#sprays" class="muted">כל ימי הריסוס</a></div>
     ${todays.length ? `<div class="grid">${todays.map(jobCard).join('')}</div>` : `<div class="empty">${ic('drone')}<b>אין יום ריסוס מתוכנן להיום</b><button class="btn pri" data-new>${ic('plus')}תכנון יום ריסוס</button></div>`}
     ${others.length ? `<div class="card alerts" style="margin-top:10px">${others.map(o => `<a href="#" data-k="${o.k}" data-id="${esc(o.id)}"><span class="ico b">${ic(o.i)}</span><span>${esc(o.t)}</span>${ic('chev', 'chev')}</a>`).join('')}</div>` : ''}
+    ${closed ? `<a class="muted" href="#closes" style="display:block;margin-top:8px">✓ סגרת את היום ב-${esc(closed.at)}</a>` : ''}
     ${tomorrow.length ? `<div class="muted" style="margin-top:8px">מחר: ${tomorrow.map(x => esc(sprayTitle(x))).join(' · ')}</div>` : ''}
     <div class="sec"><h3>פעולות מהירות</h3></div>
     <div class="qa">
@@ -1204,11 +1452,13 @@ VIEWS.home = v => {
     <div class="card alerts">${alerts.length ? alerts.slice(0, 8).map(a => `<a href="${a.h}"><span class="ico ${a.c}">${ic(a.i)}</span><span style="flex:1"><b>${esc(a.t)}</b><div class="muted clip" style="-webkit-line-clamp:1">${esc(a.s || '')}</div></span>${ic('chev', 'chev')}</a>`).join('') + (alerts.length > 8 ? `<div class="muted" style="padding-top:8px">ועוד ${alerts.length - 8}</div>` : '')
       : `<div class="row" style="padding:6px 0"><span class="ico" style="background:var(--green-l);color:var(--green-d)">${ic('check')}</span><b>הכל תקין</b></div>`}</div>`;
   v.onclick = e => {
-    const t = e.target.closest('[data-new],[data-fault],[data-mark],[data-shift],[data-open],[data-finish],[data-k]'); if (!t) return; const d = t.dataset;
+    if (remClick(e)) return;
+    const t = e.target.closest('[data-new],[data-fault],[data-mark],[data-shift],[data-open],[data-finish],[data-k],[data-close]'); if (!t) return; const d = t.dataset;
+    if ('close' in d) { e.preventDefault(); return openClose(closed ? {...closed} : {}); }
     if ('new' in d) openSpray();
     else if ('fault' in d) openFault();
     else if ('mark' in d) { MapV.quick = true; location.hash = 'map'; }
-    else if ('shift' in d) { if (!who) location.hash = 'check'; else { shiftToggle(who); } }
+    else if ('shift' in d) { if (!who) location.hash = 'check'; else if (onShift && !closed) openClose(); else shiftToggle(who); }
     else if (d.open) openSpray(DB.get('sprays', d.open));
     else if (d.finish) finishSpray(DB.get('sprays', d.finish));
     else if (d.k) { e.preventDefault(); openForm(d.k, {...DB.get(d.k, d.id)}); }
