@@ -1,6 +1,6 @@
 // offline cache for the app shell, fonts and map tiles
-const C = 'agri-v5';
-const FILES = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon.svg',
+const C = 'agri-v6';
+const FILES = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'apple-touch-icon.png',
   'lib/leaflet.css', 'lib/leaflet.js', 'lib/leaflet-rotate.js', 'lib/togeojson.umd.js', 'lib/jszip.min.js', 'lib/supabase.js',
   'lib/images/layers.png', 'lib/images/layers-2x.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));

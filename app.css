@@ -326,3 +326,13 @@ legend{font-weight:800;padding:0 6px;font-size:16px}
 :root[data-theme=dark] .chip.s-bad{background:#450a0a;color:#fca5a5;border-color:#991b1b}
 :root[data-theme=dark] .chip.s-info{background:#172554;color:#93c5fd;border-color:#1e40af}
 :root[data-theme=dark] .donebar{background:#052e16;color:#bbf7d0}:root[data-theme=dark] .donebar.warn{background:#431407;color:#fed7aa}
+.instb{display:flex;align-items:center;gap:10px;padding:10px 6px 10px 14px;margin-bottom:12px;border-radius:var(--r);background:var(--green-l);border:1.5px solid var(--green)}
+.instb>svg.i{width:28px;height:28px;color:var(--green)}
+.instb small{display:block;color:var(--mute);font-size:13px}
+.steps2{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:14px}
+.steps2 li{display:flex;gap:12px;align-items:flex-start}
+.steps2 .num{width:32px;height:32px;flex:none;border-radius:50%;background:var(--green);color:var(--on-green);display:grid;place-items:center;font-weight:800}
+.steps2 small{display:block;color:var(--mute);font-size:14px}
+svg.i.inl{width:20px;height:20px;vertical-align:-4px;color:var(--blue)}
+.card.hl{border:2px solid var(--green)}
+.empty .btn svg.i{width:20px;height:20px;opacity:1}

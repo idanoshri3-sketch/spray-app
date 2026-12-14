@@ -15,8 +15,8 @@ const weekStart = (d = new Date()) => { const x = new Date(d.getFullYear(), d.ge
 const hmToMin = s => { if (!s) return null; const [h, m] = s.split(':').map(Number); return h * 60 + m; };
 const ic = (n, cls = '') => `<svg class="i ${cls}"><use href="#i-${n}"/></svg>`;
 const vib = () => { try { navigator.vibrate?.(12); } catch {} };
-function toast(msg, undo) {
-  const t = $('#toast'); t.firstElementChild.textContent = msg; t.classList.toggle('undo', !!undo); t.hidden = false;
+function toast(msg, undo, label) {
+  const t = $('#toast'); t.firstElementChild.textContent = msg; t.classList.toggle('undo', !!undo); t.hidden = false; t.lastElementChild.textContent = label || 'ביטול';
   t.lastElementChild.onclick = () => { t.hidden = true; undo?.(); };
   clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, undo ? 5000 : 2600);
 }
@@ -310,6 +310,7 @@ function badges() {
   document.querySelectorAll('.bdg[data-b]').forEach(b => { const k = b.dataset.b;
     if (k === 'check') { b.textContent = ''; b.classList.toggle('dot', !!me() && !doneCheck(me())); return; }
     b.textContent = n[k] || ''; });
+  document.querySelector('.inst-link').hidden = Inst.standalone();
   $('#whoami').textContent = me() ? 'מחובר כ' + me() : 'פרדסים · רחפנים';
 }
 const fab = (label, fn) => { const b = document.createElement('button'); b.className = 'fab'; b.type = 'button'; b.innerHTML = ic('plus') + esc(label); b.onclick = fn; document.body.append(b); };
@@ -1177,6 +1178,7 @@ VIEWS.home = v => {
   let wxd; try { wxd = JSON.parse(localStorage.getItem('agri.wx'))?.d; } catch {}
   v.innerHTML = `
     <div class="hello"><div class="sp"><h2>${greet}${who ? ', ' + esc(who) : ''}</h2><div class="muted">${new Date().toLocaleDateString('he-IL', {weekday: 'long', day: 'numeric', month: 'long'})}</div></div></div>
+    ${installBanner()}
     <div id="wxBox" class="wxwrap">${wxHtml(wxd)}</div>
     ${needCk ? `<a class="banner" href="#check" style="margin-top:12px">${ic('clip')}<div style="flex:1">בדיקה לפני יציאה<small>${who ? `${ticked} מתוך ${ck.length} סומנו` : 'בחרו מי אתם והתחילו'}</small><div class="bar"><i style="width:${ticked / ck.length * 100}%"></i></div></div>${ic('chev')}</a>` : ''}
     <div class="sec"><h3>העבודה של היום</h3><a href="#sprays" class="muted">כל ימי הריסוס</a></div>
@@ -1212,10 +1214,66 @@ VIEWS.home = v => {
   if (!homeWeather.busy) { homeWeather.busy = true; homeWeather().then(d => { const b = $('#wxBox'); if (b) b.innerHTML = wxHtml(d); }).catch(() => {}).finally(() => { homeWeather.busy = false; }); }
 };
 
+/* ================= install as an app ================= */
+const Inst = {
+  prompt: null,
+  standalone: () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
+  ios: () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+  dismissed: () => { try { return +localStorage.getItem('agri.instNo') > Date.now(); } catch { return false; } },
+};
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); Inst.prompt = e; if (['home', 'install'].includes(route())) render(); });
+addEventListener('appinstalled', () => { Inst.prompt = null; toast('האפליקציה הותקנה במסך הבית'); render(); });
+async function doInstall() {
+  if (Inst.prompt) { Inst.prompt.prompt(); const r = await Inst.prompt.userChoice; Inst.prompt = null; if (r.outcome === 'accepted') toast('מתקין…'); render(); }
+  else location.hash = 'install';
+}
+const installBanner = () => Inst.standalone() || Inst.dismissed() ? '' : `
+  <div class="instb">${ic('download')}<div class="sp"><b>להתקין כאפליקציה?</b><small>אייקון במסך הבית, מסך מלא ועבודה בלי קליטה</small></div>
+    <button class="btn pri sm" data-inst>התקנה</button><button class="icon" data-instno aria-label="לא עכשיו">${ic('x')}</button></div>`;
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-inst]')) doInstall();
+  if (e.target.closest('[data-instno]')) { localStorage.setItem('agri.instNo', Date.now() + 14 * 864e5); render(); }
+});
+ROUTES.install = 'התקנה כאפליקציה';
+VIEWS.install = v => {
+  const ios = Inst.ios(), safari = ios && !/crios|fxios|edgios/i.test(navigator.userAgent);
+  const step = (n, t, s) => `<li><span class="num">${n}</span><div><b>${t}</b>${s ? `<small>${s}</small>` : ''}</div></li>`;
+  v.innerHTML = Inst.standalone() ? `<div class="empty">${ic('check')}<b>האפליקציה כבר מותקנת ופתוחה ממסך הבית</b><a class="btn pri" href="#home">למסך היום</a></div>` : `
+    <div class="hero"><b style="font-size:24px">התקנה כאפליקציה</b><span>אחרי ההתקנה נוצר אייקון "ריסוס" במסך הבית. האפליקציה נפתחת במסך מלא, עובדת גם בלי קליטה ומתעדכנת לבד.</span></div>
+    ${Inst.prompt ? `<button class="btn pri" data-inst style="width:100%;min-height:60px;font-size:18px">${ic('download')}התקנה עכשיו</button>` : ''}
+    <div class="grid" style="margin-top:14px">
+      <div class="card ${ios ? 'hl' : ''}"><h3>אייפון / אייפד</h3><ol class="steps2">
+        ${safari ? '' : step('!', 'לפתוח את הקישור ב-Safari', 'בדפדפן אחר האפשרות עלולה לא להופיע')}
+        ${step(1, `ללחוץ על כפתור השיתוף ${ic('share', 'inl')}`, 'בשורה התחתונה של Safari. אם לא רואים, לגלול קצת למעלה')}
+        ${step(2, `לגלול ולבחור "הוסף למסך הבית" ${ic('addbox', 'inl')}`, 'אם לא מופיע: "ערוך פעולות" ולהוסיף')}
+        ${step(3, 'ללחוץ "הוסף" למעלה', 'האייקון "ריסוס" יופיע במסך הבית')}
+      </ol></div>
+      <div class="card ${!ios ? 'hl' : ''}"><h3>אנדרואיד</h3><ol class="steps2">
+        ${step(1, 'לפתוח את הקישור ב-Chrome')}
+        ${step(2, 'ללחוץ על ⋮ למעלה', '')}
+        ${step(3, '"התקנת אפליקציה" או "הוספה למסך הבית"', 'ואז "התקנה"')}
+      </ol></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>הקישור לשליחה לעובדים</h3><div class="row"><code class="sp" dir="ltr">${esc(location.origin + location.pathname)}</code><button class="btn sm" data-copy>העתקה</button></div></div>`;
+  v.onclick = async e => { if (e.target.closest('[data-copy]')) { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast('הקישור הועתק'); } catch { toast('לא ניתן להעתיק'); } } };
+};
+
+/* ================= updates & shortcuts ================= */
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    const ask = w => w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) toast('גרסה חדשה זמינה', () => location.reload(), 'רענון'); });
+    if (reg.waiting && navigator.serviceWorker.controller) toast('גרסה חדשה זמינה', () => location.reload(), 'רענון');
+    reg.addEventListener('updatefound', () => ask(reg.installing));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+}
+{ const a = new URLSearchParams(location.search).get('a');
+  if (a) { history.replaceState(null, '', location.pathname + location.hash); setTimeout(() => a === 'spray' ? openSpray() : a === 'fault' ? openFault() : 0, 300); } }
+
 /* ================= go ================= */
 if (needCheck() && route() !== 'check') location.hash = 'check';
 render(true);
 Sync.start();
 document.addEventListener('visibilitychange', () => { if (!document.hidden && needCheck() && route() !== 'check') location.hash = 'check'; });
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
 }
