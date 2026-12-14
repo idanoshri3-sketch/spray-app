@@ -1,5 +1,10 @@
 // English interface. Data stays in Hebrew; only what is shown on screen is translated.
 window.I18N_EN = {
+  "מטר": "m",
+  "עד": "up to",
+  "חיבור חלקות לגוש": "Join plots into blocks",
+  "בלי גושים": "No blocks",
+  "נשמר לכל הצוות": "Saved for the whole team",
   "כיתוב של נקודות המידע": "Info pin text",
   "כיתוב": "Text",
   "נקודות מידע": "info pins",

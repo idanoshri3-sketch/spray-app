@@ -625,8 +625,9 @@ const Shapes = {
     return this.cache[id] = {key, info, lat0};
   },
   role(f) { return ROLE_TXT[f.role] || this.layer(f.layer).info[f.id]?.auto || 'plot'; },
-  // plots that touch or share an edge (within 3 m) form one block
-  touch(A, B, tol = 3) {
+  // plots closer than the join distance (default 8 m, set on the map panel) form one block
+  gap: () => +(DB.get('config', 'map')?.join ?? 8),
+  touch(A, B, tol = Shapes.gap()) {
     const a = A.box, b = B.box;
     if (a[0] > b[2] + tol || b[0] > a[2] + tol || a[1] > b[3] + tol || b[1] > a[3] + tol) return false;
     const near = (X, Y) => X.rs.some(r => r.some(p => Y.rs.some(q => { if (this.inside(p, q)) return true; for (let i = 0; i < q.length - 1; i++) if (this.segDist(p, q[i], q[i + 1]) < tol) return true; return false; })));
@@ -634,11 +635,11 @@ const Shapes = {
   },
   blocks(plots) {
     if (!plots.length) return new Map();
-    const L0 = this.layer(plots[0].layer), key = plots.map(f => f.id + (f.solo ? '!' : '')).join();
+    const L0 = this.layer(plots[0].layer), key = this.gap() + ':' + plots.map(f => f.id + (f.solo ? '!' : '')).join();
     if (L0.bkey === key) return L0.blocks;
     const par = {}, find = x => par[x] === x ? x : (par[x] = find(par[x]));
     for (const f of plots) par[f.id] = f.id;
-    const ps = plots.filter(f => !f.solo && L0.info[f.id]?.rs.length);
+    const ps = this.gap() ? plots.filter(f => !f.solo && L0.info[f.id]?.rs.length) : [];
     for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++)
       if (find(ps[i].id) !== find(ps[j].id) && this.touch(L0.info[ps[i].id], L0.info[ps[j].id])) par[find(ps[i].id)] = find(ps[j].id);
     const by = {}; for (const f of plots) (by[find(f.id)] ||= []).push(f.id);
@@ -778,6 +779,7 @@ const MapV = {
         <label class="muted">קיבוץ לפי<select id="gkSel">
           ${[['auto','תיקייה בקובץ'],['manual','קבוצה ידנית'],['grower','מגדל'],['day','יום עבודה'],['status','סטטוס'], ...propKeys.filter(k => k !== 'תיקייה').map(k => [k, 'שדה: ' + k])].map(([k, l]) => `<option value="${esc(k)}" ${k === gk ? 'selected' : ''}>${esc(l)}</option>`).join('')}
         </select></label>
+        <label class="muted">חיבור חלקות לגוש<select id="joinSel">${[0, 3, 5, 8, 12, 16, 25].map(v => `<option value="${v}" ${v === Shapes.gap() ? 'selected' : ''}>${v ? 'עד ' + v + ' מטר' : 'בלי גושים'}</option>`).join('')}</select></label>
         <label class="muted">צבע לפי<select id="cbSel"><option value="status" ${cb === 'status' ? 'selected' : ''}>סטטוס</option><option value="group" ${cb === 'group' ? 'selected' : ''}>קבוצה</option></select></label>
       </div>
       <div class="row" style="margin-bottom:8px"><button class="btn sm" data-all="1">הצג הכל</button><button class="btn sm" data-all="0">הסתר הכל</button><span class="sp"></span><button class="btn sm" data-exp="__all">ייצוא הכל</button></div>
@@ -799,6 +801,7 @@ const MapV = {
       if (t.id === 'kmlIn') return this.upload([...t.files]);
       if (t.id === 'layerSel') { localStorage.setItem('agri.layer', t.value); this.hidden.clear(); this.refresh(); }
       if (t.id === 'gkSel') { localStorage.setItem('agri.gk', t.value); this.hidden.clear(); this.refresh(); }
+      if (t.id === 'joinSel') { DB.put('config', {...(DB.get('config', 'map') || {id: 'map'}), join: +t.value}, true); toast('נשמר לכל הצוות'); this.refresh(); }
       if (t.id === 'cbSel') { localStorage.setItem('agri.cb', t.value); this.refresh(); }
       if (t.dataset.g != null) { t.checked ? this.hidden.delete(t.dataset.g) : this.hidden.add(t.dataset.g); this.refresh(); }
     };
