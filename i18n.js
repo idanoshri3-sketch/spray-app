@@ -1,5 +1,6 @@
 // English interface. Data stays in Hebrew; only what is shown on screen is translated.
 window.I18N_EN = {
+  'אין מטיסים משובצים ליום הריסוס של מחר': 'No pilots assigned to tomorrow\'s spray day',
 // ---- sentences
 "ניהול ריסוס": "Spray Manager",
 "כניסה": "Log in",

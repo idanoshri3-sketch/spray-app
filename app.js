@@ -1442,6 +1442,7 @@ const Push = {
     if (!r.ok) throw new Error('HTTP ' + r.status); return r.json();
   },
   report(r) {
+    if (!r.sent?.length && !r.noDevice?.length && !r.same?.length) return toast('אין מטיסים משובצים ליום הריסוס של מחר');
     const parts = [`נשלח ל-${new Set(r.sent).size} עובדים`];
     if (r.noDevice?.length) parts.push(`בלי מכשיר רשום: ${r.noDevice.join(', ')}`);
     toast(parts.join(' · '));
