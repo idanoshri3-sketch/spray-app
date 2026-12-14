@@ -68,6 +68,12 @@ async function load(kinds: string[]) {
 const put = (kind: string, rec: Rec) => sb.from('items').upsert({id: `${kind}:${rec.id}`, kind, data: rec, updated_at: rec.updated_at});
 
 Deno.serve(async req => {
+  try { return await handle(req); } catch (e) {
+    const m = e instanceof Error ? e.message : JSON.stringify(e);
+    console.error(m); return Response.json({error: m}, {status: 500, headers: cors});
+  }
+});
+async function handle(req: Request) {
   if (req.method === 'OPTIONS') return new Response('ok', {headers: cors});
   let body: Rec = {}; try { body = await req.json(); } catch { /* scheduled call */ }
   if (body.test || body.now || body.action) { // manual calls: approved app users only
@@ -126,4 +132,4 @@ Deno.serve(async req => {
   }
   if (!body.test) { log.updated_at = new Date().toISOString(); await put('pushlog', log); }
   return Response.json(result, {headers: cors});
-});
+}
