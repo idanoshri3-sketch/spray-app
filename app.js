@@ -589,7 +589,8 @@ const Shapes = {
     if (!m) return false;
     const sd = Math.sqrt(d.reduce((a, x) => a + (x - m) ** 2, 0) / d.length);
     let per = 0, ar = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; per += Math.hypot(b[0] - a[0], b[1] - a[1]); ar += a[0] * b[1] - b[0] * a[1]; }
-    return sd / m < .08 && 4 * Math.PI * Math.abs(ar / 2) / per ** 2 > .9;
+    const iso = 4 * Math.PI * Math.abs(ar / 2) / per ** 2;
+    return P.length >= 8 && sd / m < .12 && iso > .88 ? 2 : iso > .8 && sd / m < .2 ? 1 : 0; // 2: circle, 1: roundish
   },
   inside(pt, P) { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j]; if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; },
   segDist(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy; let t = l ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); },
@@ -601,8 +602,9 @@ const Shapes = {
     const info = {}, polys = [];
     for (const f of fs) {
       const rs = this.rings(f.geo).map(r => this.xy(r, lat0));
-      const auto = f.geo?.type === 'Point' || f.geo?.type === 'MultiPoint' ? 'mark' : f.geo?.type === 'LineString' || f.geo?.type === 'MultiLineString' ? 'outline' : rs.length && this.rings(f.geo).every(r => this.circle(r)) ? 'zone' : 'plot';
-      info[f.id] = {auto, rs, box: rs.length ? rs.flat().reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])], [1e12, 1e12, -1e12, -1e12]) : null, area: f.area};
+      const round = rs.length ? Math.min(...this.rings(f.geo).map(r => this.circle(r))) : 0;
+      const auto = f.geo?.type === 'Point' || f.geo?.type === 'MultiPoint' ? 'mark' : f.geo?.type === 'LineString' || f.geo?.type === 'MultiLineString' ? 'outline' : round === 2 ? 'zone' : 'plot';
+      info[f.id] = {auto, round, rs, box: rs.length ? rs.flat().reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])], [1e12, 1e12, -1e12, -1e12]) : null, area: f.area};
       if (auto === 'plot' && rs.length) polys.push(f.id);
     }
     // a shape that holds two or more other shapes is an area outline, not a plot
@@ -611,6 +613,9 @@ const Shapes = {
       for (const j of polys) { if (j === id || info[j].area >= o.area) continue; const b = info[j].box, ctr = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
         if (o.rs.some(r => this.inside(ctr, r)) && ++n >= 2) { o.auto = 'outline'; break; } }
     }
+    // a filled roundish shape among plots drawn without fill (Google Earth circle around houses): also a yellow circle
+    const filled = f => +(f.props?.['fill-opacity'] ?? 1) > .05, plotsF = fs.filter(f => info[f.id].auto === 'plot');
+    if (plotsF.filter(filled).length < plotsF.length / 2) for (const f of plotsF) if (filled(f) && info[f.id].round) info[f.id].auto = 'zone';
     // same line colour as the found outlines (and not the usual plot colour): also an outline, e.g. a small area with one plot
     const col = f => f.props?.stroke || '', cnt = {};
     for (const f of fs) if (info[f.id].auto === 'plot' && col(f)) cnt[col(f)] = (cnt[col(f)] || 0) + 1;
@@ -679,16 +684,18 @@ const MapV = {
         <button id="northBtn" title="צפון"><svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 2l6 18-6-4-6 4z" fill="#d63a2f"/><path d="M12 2v14l-6 4z" fill="#8b1d16"/></svg><small>צפון</small></button>
         <button data-rot="-15" title="סיבוב שמאלה">⟲<small>סובב</small></button>
         <button data-rot="15" title="סיבוב ימינה">⟳<small>סובב</small></button>
-        <button id="quickBtn" title="סימון מהיר">✓<small>סימון</small></button>`;
+        <button id="quickBtn" title="סימון מהיר">✓<small>סימון</small></button>
+        <button id="lblBtn" title="כיתוב של נקודות המידע">Aa<small>כיתוב</small></button>`;
       L.DomEvent.disableClickPropagation(d);
       d.onclick = ev => {
         const b = ev.target.closest('button'); if (!b) return;
         if (b.dataset.rot) m.setBearing(m.getBearing() + +b.dataset.rot);
         if (b.id === 'northBtn') m.setBearing(0);
         if (b.id === 'locBtn') { if (MapV.follow) { m.stopLocate(); MapV.follow = false; MapV.me?.remove(); MapV.acc?.remove(); MapV.me = MapV.acc = null; b.classList.remove('on'); } else { MapV.follow = true; MapV.first = true; b.classList.add('on'); m.locate({watch: true, enableHighAccuracy: true}); } }
+        if (b.id === 'lblBtn') { const on = localStorage.getItem('agri.lbl') === '0'; localStorage.setItem('agri.lbl', on ? '1' : '0'); b.classList.toggle('on', on); MapV.placeLabels(); }
         if (b.id === 'quickBtn') { MapV.quick = !MapV.quick; b.classList.toggle('on', MapV.quick); toast(MapV.quick ? 'סימון מהיר: לחיצה על שטח מסמנת אותו כבוצע' : 'סימון מהיר כבוי'); }
       };
-      setTimeout(() => { $('#quickBtn')?.classList.toggle('on', !!MapV.quick); $('#northBtn').firstChild.style.transform = `rotate(${-m.getBearing()}deg)`; });
+      setTimeout(() => { $('#quickBtn')?.classList.toggle('on', !!MapV.quick); $('#lblBtn')?.classList.toggle('on', localStorage.getItem('agri.lbl') !== '0'); $('#northBtn').firstChild.style.transform = `rotate(${-m.getBearing()}deg)`; });
       return d;
     };
     tools.addTo(m);
@@ -701,6 +708,9 @@ const MapV = {
     m.on('locationerror', () => { toast('אין הרשאת מיקום'); MapV.follow = false; $('#locBtn')?.classList.remove('on'); });
     this.airFg = L.featureGroup().addTo(m);
     this.fg = L.featureGroup().addTo(m);
+    this.lbl = L.featureGroup().addTo(m);
+    let lt; const relabel = () => { clearTimeout(lt); lt = setTimeout(() => this.placeLabels(), 120); };
+    m.on('zoomend moveend rotate resize', relabel);
     this.fitted = null;
     this.refresh();
   },
@@ -718,7 +728,7 @@ const MapV = {
     // keys found in KML props
     const propKeys = [...new Set(fs.flatMap(f => Object.keys(f.props || {})))].filter(k => !/^(styleUrl|styleHash|styleMapHash|stroke|fill|visibility|description)/.test(k));
 
-    this.fg.clearLayers();
+    this.fg.clearLayers(); this.plotLyrs = []; this.marks = [];
     for (const f of others.filter(f => Shapes.role(f) === 'outline')) // big area: line only, taps go through to the plots
       this.fg.addLayer(L.geoJSON(f.geo, {interactive: false, style: {color: /^#[0-9a-f]{6}$/i.test(f.props?.stroke || '') ? f.props.stroke : '#ffffff', weight: 2.5, opacity: .95, fill: false}}));
     for (const f of fs) {
@@ -728,7 +738,7 @@ const MapV = {
         pointToLayer: (_, ll) => L.circleMarker(ll, {radius: 7, color: col, fillOpacity: .8})});
       const bn = (this.blk.get(f.id) || []).length;
       lyr.bindTooltip(`${esc(f.name)} · ${fmtN(f.area)} ד׳${bn > 1 ? ` · גוש של ${bn} חלקות` : ''}`, {sticky: true, direction: 'top'});
-      lyr.on('click', e => this.tap(f, e.latlng));
+      lyr.on('click', e => this.tap(f, e.latlng)); this.plotLyrs.push(lyr);
       lyr.on('contextmenu', e => { L.DomEvent.preventDefault(e.originalEvent || e); this.popup(f, e.latlng, true); });
       this.fg.addLayer(lyr);
       if (f.status === 'בוצע') {
@@ -738,8 +748,11 @@ const MapV = {
       }
     }
     for (const f of others.filter(f => Shapes.role(f) === 'zone')) this.fg.addLayer(L.geoJSON(f.geo, {interactive: false, style: ZONE}));
-    for (const f of others.filter(f => Shapes.role(f) === 'mark')) // pins from the file (gates, area notes): tap to read
-      this.fg.addLayer(L.geoJSON(f.geo, {pointToLayer: (_, ll) => L.circleMarker(ll, {radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1})}).bindPopup(`<div class="pop" data-raw style="white-space:pre-wrap">${esc(f.name).replace(/ \| /g, '\n')}</div>`, {maxWidth: 280}));
+    for (const f of others.filter(f => Shapes.role(f) === 'mark')) { // pins from the file (gates, area notes) with their text beside them
+      const c = f.geo.type === 'Point' ? f.geo.coordinates : f.geo.coordinates[0];
+      this.marks.push({ll: L.latLng(c[1], c[0]), html: esc(f.name).replace(/ \| /g, '<br>')});
+      this.fg.addLayer(L.geoJSON(f.geo, {pointToLayer: (_, ll) => L.circleMarker(ll, {radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1})}).bindPopup(`<div class="pop" data-raw style="white-space:pre-wrap">${esc(f.name).replace(/ \| /g, '\n')}</div>`, {maxWidth: 280})); }
+    this.placeLabels();
     this.airFg.clearLayers();
     for (const a of DB.list('airspace').filter(a => a.geo && ((a.to || a.from) >= today() && a.from <= nextDay(today()) || a.id === UI.mapAir)))
       this.airFg.addLayer(L.geoJSON(a.geo, {style: AIR_STYLE}).bindTooltip(`⚠ ${esc(a.title)} · ${fmtD(a.from)} · ${esc(airTxt(a))}`, {sticky: true}));
@@ -804,6 +817,38 @@ const MapV = {
     setTimeout(() => m.invalidateSize(), 0);
   },
 
+  // text of each info pin, placed next to it where it covers the fewest plots, with a line back to the pin
+  measure(html) {
+    const c = this.msz ||= {}; if (c[html]) return c[html];
+    const d = document.createElement('div'); d.className = 'mlabel'; d.style.cssText = 'position:absolute;visibility:hidden;width:max-content'; d.innerHTML = html;
+    document.body.append(d); const r = {w: Math.ceil(d.offsetWidth) + 1, h: Math.ceil(d.offsetHeight) + 1}; d.remove(); return c[html] = r;
+  },
+  placeLabels() {
+    const m = UI.map; if (!m || !this.lbl) return; this.lbl.clearLayers();
+    if (localStorage.getItem('agri.lbl') === '0' || !this.marks?.length) return;
+    const sz = m.getSize(), M = 400;
+    const pbox = l => { const b = l.getBounds(), ps = [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()].map(x => m.latLngToContainerPoint(x));
+      return [Math.min(...ps.map(p => p.x)), Math.min(...ps.map(p => p.y)), Math.max(...ps.map(p => p.x)), Math.max(...ps.map(p => p.y))]; };
+    const obst = this.plotLyrs.map(pbox).filter(b => b[2] > -M && b[0] < sz.x + M && b[3] > -M && b[1] < sz.y + M);
+    const mr = m.getContainer().getBoundingClientRect(); // map buttons and legend: keep labels clear of them
+    const ui = [...m.getContainer().querySelectorAll('.leaflet-control')].map(e => e.getBoundingClientRect()).filter(r => r.width).map(r => [r.left - mr.left, r.top - mr.top, r.right - mr.left, r.bottom - mr.top]);
+    const ov = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+    const placed = this.marks.map(k => { const p = m.latLngToContainerPoint(k.ll); return [p.x - 10, p.y - 10, p.x + 10, p.y + 10]; });
+    for (const k of this.marks) {
+      const p = m.latLngToContainerPoint(k.ll); if (p.x < -M || p.y < -M || p.x > sz.x + M || p.y > sz.y + M) continue;
+      const {w, h} = this.measure(k.html); let best;
+      for (const r of [14, 40, 80, 130, 200, 290]) for (let a = 0; a < 16; a++) {
+        const t = a * Math.PI / 8, cx = p.x + Math.cos(t) * (r + w / 2), cy = p.y + Math.sin(t) * (r + h / 2), box = [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2];
+        const out = w * h - ov(box, [4, 4, sz.x - 4, sz.y - 4]);
+        const sc = obst.reduce((s, b) => s + ov(box, b), 0) + placed.reduce((s, b) => s + 4 * ov(box, b), 0) + ui.reduce((s, b) => s + 3 * ov(box, b), 0) + out * 6 + r * 3;
+        if (!best || sc < best.sc) best = {sc, box, cx, cy};
+      }
+      placed.push(best.box);
+      const ll = m.containerPointToLatLng([best.cx, best.cy]);
+      this.lbl.addLayer(L.polyline([k.ll, ll], {color: '#fff', weight: 1.5, opacity: .9, interactive: false}));
+      this.lbl.addLayer(L.marker(ll, {icon: L.divIcon({className: 'mlabel', html: `<div data-raw dir="auto">${k.html}</div>`, iconSize: [w, h]}), interactive: false, keyboard: false}));
+    }
+  },
   // plots that touch each other are one block: a tap acts on the whole block, a long press on one plot
   block(f) { return (this.blk?.get(f.id) || [f.id]).map(id => DB.get('fields', id)).filter(Boolean); },
   tap(f, ll) {

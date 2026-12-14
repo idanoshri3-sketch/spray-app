@@ -404,3 +404,4 @@ body.locked main{margin:0 auto!important;padding-bottom:24px}
 .ico-av{width:44px;height:44px;border-radius:50%;background:var(--green);color:var(--on-green);display:grid;place-items:center;font-weight:800;font-size:20px;flex:none}
 .users li{flex-wrap:wrap;gap:8px}
 .popopen .legend{display:none}
+.mlabel{background:rgba(15,23,42,.88);color:#fff;font:600 11px/1.35 system-ui,sans-serif;padding:4px 7px;border-radius:7px;max-width:230px;box-shadow:0 1px 4px rgba(0,0,0,.4);text-align:start;white-space:normal;box-sizing:border-box}
