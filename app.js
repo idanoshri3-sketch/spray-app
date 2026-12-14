@@ -751,7 +751,7 @@ const MapV = {
     for (const f of others.filter(f => Shapes.role(f) === 'zone')) this.fg.addLayer(L.geoJSON(f.geo, {interactive: false, style: ZONE}));
     for (const f of others.filter(f => Shapes.role(f) === 'mark')) { // pins from the file (gates, area notes) with their text beside them
       const c = f.geo.type === 'Point' ? f.geo.coordinates : f.geo.coordinates[0];
-      this.marks.push({ll: L.latLng(c[1], c[0]), html: esc(f.name).replace(/ \| /g, '<br>')});
+      this.marks.push({ll: L.latLng(c[1], c[0]), html: esc(f.name).replace(/ \| /g, '<br>'), short: esc(f.name.split(/:|-\s| \| /)[0].trim().slice(0, 28))});
       this.fg.addLayer(L.geoJSON(f.geo, {pointToLayer: (_, ll) => L.circleMarker(ll, {radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1})}).bindPopup(`<div class="pop" data-raw style="white-space:pre-wrap">${esc(f.name).replace(/ \| /g, '\n')}</div>`, {maxWidth: 280})); }
     this.placeLabels();
     this.airFg.clearLayers();
@@ -821,14 +821,16 @@ const MapV = {
   },
 
   // text of each info pin, placed next to it where it covers the fewest plots, with a line back to the pin
-  measure(html) {
-    const c = this.msz ||= {}; if (c[html]) return c[html];
-    const d = document.createElement('div'); d.className = 'mlabel'; d.style.cssText = 'position:absolute;visibility:hidden;width:max-content'; d.innerHTML = html;
-    document.body.append(d); const r = {w: Math.ceil(d.offsetWidth) + 1, h: Math.ceil(d.offsetHeight) + 1}; d.remove(); return c[html] = r;
+  measure(html, cls) {
+    const c = this.msz ||= {}, key = cls + '|' + html; if (c[key]) return c[key];
+    const d = document.createElement('div'); d.className = 'mlabel ' + cls; d.style.cssText = 'position:absolute;visibility:hidden;width:max-content'; d.innerHTML = html;
+    document.body.append(d); const r = {w: Math.ceil(d.offsetWidth) + 1, h: Math.ceil(d.offsetHeight) + 1}; d.remove(); return c[key] = r;
   },
   placeLabels() {
     const m = UI.map; if (!m || !this.lbl) return; this.lbl.clearLayers();
-    if (localStorage.getItem('agri.lbl') === '0' || !this.marks?.length) return;
+    // size follows the zoom: far out only the pins, then a short name, close in the full text
+    const z = m.getZoom(); if (localStorage.getItem('agri.lbl') === '0' || !this.marks?.length || z < 13) return;
+    const cls = z >= 16 ? '' : z >= 15 ? 'sm' : 'xs', txt = k => cls === 'xs' ? k.short : k.html;
     const sz = m.getSize(), M = 400;
     const pbox = l => { const b = l.getBounds(), ps = [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()].map(x => m.latLngToContainerPoint(x));
       return [Math.min(...ps.map(p => p.x)), Math.min(...ps.map(p => p.y)), Math.max(...ps.map(p => p.x)), Math.max(...ps.map(p => p.y))]; };
@@ -839,8 +841,8 @@ const MapV = {
     const placed = this.marks.map(k => { const p = m.latLngToContainerPoint(k.ll); return [p.x - 10, p.y - 10, p.x + 10, p.y + 10]; });
     for (const k of this.marks) {
       const p = m.latLngToContainerPoint(k.ll); if (p.x < -M || p.y < -M || p.x > sz.x + M || p.y > sz.y + M) continue;
-      const {w, h} = this.measure(k.html); let best;
-      for (const r of [14, 40, 80, 130, 200, 290]) for (let a = 0; a < 16; a++) {
+      const {w, h} = this.measure(txt(k), cls); let best;
+      for (const r of cls === 'xs' ? [8, 20, 40, 70] : [14, 40, 80, 130, 200, 290]) for (let a = 0; a < 16; a++) {
         const t = a * Math.PI / 8, cx = p.x + Math.cos(t) * (r + w / 2), cy = p.y + Math.sin(t) * (r + h / 2), box = [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2];
         const out = w * h - ov(box, [4, 4, sz.x - 4, sz.y - 4]);
         const sc = obst.reduce((s, b) => s + ov(box, b), 0) + placed.reduce((s, b) => s + 4 * ov(box, b), 0) + ui.reduce((s, b) => s + 3 * ov(box, b), 0) + out * 6 + r * 3;
@@ -849,7 +851,7 @@ const MapV = {
       placed.push(best.box);
       const ll = m.containerPointToLatLng([best.cx, best.cy]);
       this.lbl.addLayer(L.polyline([k.ll, ll], {color: '#fff', weight: 1.5, opacity: .9, interactive: false}));
-      this.lbl.addLayer(L.marker(ll, {icon: L.divIcon({className: 'mlabel', html: `<div data-raw dir="auto">${k.html}</div>`, iconSize: [w, h]}), interactive: false, keyboard: false}));
+      this.lbl.addLayer(L.marker(ll, {icon: L.divIcon({className: 'mlabel ' + cls, html: `<div data-raw dir="auto">${txt(k)}</div>`, iconSize: [w, h]}), interactive: false, keyboard: false}));
     }
   },
   // plots that touch each other are one block: a tap acts on the whole block, a long press on one plot
