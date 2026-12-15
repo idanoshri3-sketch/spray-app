@@ -163,7 +163,8 @@ const SCHEMAS = {
       {k:'serial', l:'מספר סידורי', t:'text'},
       {k:'pair', l:'זוג (רחפן ↔ שלט)', t:'select', o: () => DB.list('equipment').filter(e => ['רחפן','שלט/בקר'].includes(e.type)).map(e => e.name), blank:1},
       {k:'status', l:'מצב', t:'select', o:['תקין','דורש טיפול','בתיקון','לא תקין'], d:'תקין'},
-      {k:'hours', l:'שעות טיסה / מחזורי טעינה', t:'number'},
+      {k:'hours', l:'שעות טיסה קודמות (לפני האפליקציה)', t:'number'},
+      {k:'svcEvery', l:'טיפול כל (שעות טיסה)', t:'number'},
       {k:'lastService', l:'טיפול אחרון', t:'date'},
       {k:'nextService', l:'טיפול הבא', t:'date'},
       {k:'notes', l:'הערות', t:'textarea'}
@@ -392,18 +393,37 @@ VIEWS.requests = v => listView(v, 'requests', r => `
     } });
 
 VIEWS.equipment = v => {
-  const in7 = ymd(new Date(Date.now() + 7 * 864e5));
-  listView(v, 'equipment', e => `
-    <div class="top">${chip(e.status)}<span class="chip">${esc(e.type)}</span>${e.nextService && e.nextService <= in7 ? '<span class="chip s-warn">טיפול קרוב</span>' : ''}</div>
+  const in7 = ymd(new Date(Date.now() + 7 * 864e5)), fc = fleetCfg();
+  listView(v, 'equipment', e => { const fl = e.type === 'רחפן' ? flight(e) : null; return `
+    <div class="top">${chip(e.status)}<span class="chip">${esc(e.type)}</span>${e.nextService && e.nextService <= in7 ? '<span class="chip s-warn">טיפול קרוב</span>' : ''}${fl && fl.left <= 0 ? '<span class="chip s-bad">עבר זמן טיפול</span>' : fl && fl.left <= SVC_WARN ? '<span class="chip s-warn">טיפול קרוב</span>' : ''}</div>
     <h3>${esc(e.name)}</h3>
     <div class="muted">${[e.model, e.serial && 'מס׳ ' + e.serial, pairOf(e.name) && 'זוג: ' + pairOf(e.name)].filter(Boolean).map(esc).join(' · ')}</div>
-    <div class="muted">${e.hours !== '' && e.hours != null ? fmtN(e.hours) + ' שעות/מחזורים · ' : ''}${e.nextService ? 'טיפול הבא ' + fmtD(e.nextService) : ''}</div>
-    <div class="acts"><button class="btn sm" data-act="svc">רישום טיפול</button><button class="btn sm danger" data-act="fault">${ic('wrench')}דיווח תקלה</button></div>`,
+    ${fl ? `<div class="fl"><div class="sumbar"><span><b>${fmtN(fl.total, 0)}</b> שעות טיסה</span><span><b>${fl.bats}</b> סוללות</span><span><b>${fmtN(Math.max(0, fl.left), 0)}</b> ש׳ לטיפול</span></div>
+      <div class="bar"><i style="width:${Math.min(100, Math.round(fl.since / fl.every * 100))}%" class="${fl.left <= 0 ? 'bad' : fl.left <= SVC_WARN ? 'warn' : ''}"></i></div>
+      <div class="muted">${fmtN(fl.since, 1)} מתוך ${fmtN(fl.every, 0)} ש׳ מאז הטיפול${e.lastService ? ' (' + fmtD(e.lastService) + ')' : ''}</div></div>`
+      : `<div class="muted">${e.hours !== '' && e.hours != null ? fmtN(e.hours) + ' שעות · ' : ''}</div>`}
+    ${e.nextService ? `<div class="muted">טיפול הבא ${fmtD(e.nextService)}</div>` : ''}
+    <div class="acts"><button class="btn sm" data-act="svc">רישום טיפול</button><button class="btn sm danger" data-act="fault">${ic('wrench')}דיווח תקלה</button></div>`; },
     { icon: 'box', addLabel: 'פריט ציוד', emptyText: 'עוד לא הוזן ציוד', act: (a, id) => {
         const e = DB.get('equipment', id);
-        if (a === 'svc') { const prev = {...e}; DB.put('equipment', {...e, lastService: today()}); toast('נרשם טיפול היום', () => DB.put('equipment', prev)); }
+        if (a === 'svc') { const prev = {...e}; DB.put('equipment', {...e, lastService: today(), svcTime: nowHM()}); toast('נרשם טיפול היום · מונה השעות התאפס', () => DB.put('equipment', prev)); }
         if (a === 'fault') openFault({type: e.type, item: e.name});
       } });
+  v.querySelector('.head').insertAdjacentHTML('afterend', `<div class="card flcfg"><b>${ic('drone')} שעות טיסה</b><div class="muted">נספרות מהסוללות שנרשמות בסגירת יום</div>
+    <div class="row"><label>דקות טיסה לסוללה<input type="number" min="1" step="any" inputmode="decimal" data-fc="min" value="${fc.min}"></label>
+    <label>טיפול כל (שעות)<input type="number" min="1" inputmode="numeric" data-fc="every" value="${fc.every}"></label></div></div>`);
+  v.querySelector('.flcfg').onchange = e => { const k = e.target.dataset.fc, n = +e.target.value; if (!k || !(n > 0)) return; DB.put('config', {...fleetCfg(), id: 'fleet', [k]: n}, true); toast('נשמר לכולם'); render(); };
+};
+// Flight hours: batteries logged at day close × minutes per battery. Service due every N hours since lastService.
+const SVC_WARN = 10;
+const fleetCfg = () => ({min: 10, every: 100, ...DB.get('config', 'fleet')});
+const flight = e => {
+  const fc = fleetCfg(), svc = e.lastService ? e.lastService + ' ' + (e.svcTime || '00:00') : '';
+  let bats = 0, since = 0;
+  for (const c of DB.list('closes')) { const n = +c.bats?.[e.name] || 0; if (!n) continue; bats += n; if (!svc || c.date + ' ' + (c.at || '23:59') > svc) since += n; }
+  const h = n => n * fc.min / 60, every = +e.svcEvery || fc.every, base = +e.hours || 0;
+  const s = h(since) + (svc ? 0 : base);
+  return {bats, total: base + h(bats), since: s, every, left: every - s};
 };
 
 VIEWS.hours = v => {
@@ -1444,6 +1464,7 @@ function closeText(c) {
   const T = I18N.t, L = [];
   L.push(`${T('סגירת יום')} · ${fmtD(c.date)} · ${c.worker}`);
   L.push(`${fmtN(c.dunam || 0, 0)} ${T('דונם')} · ${c.doneN || 0} ${T('חלקות')} · ${fmtN(c.hours || 0)} ${T('שעות')}`);
+  const bt = Object.entries(c.bats || {}).filter(([, n]) => +n); if (bt.length) L.push(`${T('סוללות')}: ${bt.map(([k, n]) => `${k} ${n}`).join(', ')}`);
   if (c.carry?.length) L.push(`${T('לא הושלם')}: ` + c.carry.map(x => `${x.name} (${[x.st, x.why].filter(Boolean).map(T).join(', ')})`).join(', '));
   if (c.fieldNote) L.push(`${T('הערות על השטח')}: ${c.fieldNote}`);
   if (c.left?.length) L.push(`${T('חזר למלאי')}: ` + c.left.map(x => `${x.m} ${fmtN(x.q)} ${T(matUnit(x.m))}`).join(', '));
@@ -1468,7 +1489,9 @@ function openClose(rec = {}) {
   const rem = isNew ? [] : DB.list('reminders').filter(r => r.closeId === c.id && !r.auto).map(r => ({...r}));
   const removed = [];
   const box = $('#modalBox');
-  let editEnd = false, clockOut = true, markAll = true, sum = {};
+  let editEnd = false, clockOut = true, sum = {};
+  const okIds = new Set(); c.bats = {...c.bats};
+  const dayDrones = sp => { const d = [...new Set(sp.flatMap(s => s.drones || []))]; return d.length ? d : DB.list('equipment').filter(e => e.type === 'רחפן' && !['בתיקון','לא תקין'].includes(e.status)).map(e => e.name).sort((a, b) => a.localeCompare(b, 'he', {numeric: true})); };
   const openShift = () => DB.list('hours').find(h => h.worker === c.worker && !h.end && h.start);
   const daySprays = () => { const all = DB.list('sprays').filter(s => s.date === c.date && s.status !== 'בוטל'); const mine = all.filter(s => s.workers.includes(c.worker)); return mine.length ? mine : all; };
   const dayFields = sp => [...new Map(sp.flatMap(sprayFields).map(f => [f.id, f])).values()];
@@ -1481,10 +1504,11 @@ function openClose(rec = {}) {
     const alloc = {}; for (const s of sp) for (const x of s.mats || []) if (x.m && +x.q) alloc[x.m] = (alloc[x.m] || 0) + +x.q;
     for (const x of c.left) alloc[x.m] ??= 0;
     const ends = endItems(), endN = ends.filter(t => c.ends[t]).length;
-    const rest = todo.filter(f => !c.carry.some(x => x.id === f.id)), planned = sp.filter(s => s.status === 'מתוכנן');
+    const open = todo.filter(f => !okIds.has(f.id) && !c.carry.some(x => x.id === f.id));
+    const drones = [...new Set([...dayDrones(sp), ...Object.keys(c.bats).filter(k => +c.bats[k])])], batN = Object.values(c.bats).reduce((a, n) => a + (+n || 0), 0);
     const sh = openShift(), workers = workerOpts().sort((a, b) => a.localeCompare(b, 'he'));
     if (c.worker && !workers.includes(c.worker)) workers.push(c.worker);
-    const st = [['cs-s', 'סיכום', 1], ['cs-c', 'לא הושלם', !todo.length || c.carry.length], ['cs-m', 'חומרים', !Object.keys(alloc).length || c.left.length], ['cs-e', 'ציוד', endN === ends.length], ['cs-h', 'העברה', c.handover || rem.length]];
+    const st = [['cs-s', 'סיכום', 1], ['cs-c', 'חלקות', !open.length], ['cs-m', 'חומרים', !Object.keys(alloc).length || c.left.length], ['cs-e', 'ציוד', endN === ends.length && (!drones.length || batN)], ['cs-h', 'העברה', c.handover || rem.length]];
     box.innerHTML = `<h2>${isNew ? 'סגירת יום' : 'סגירת יום · ' + esc(fmtRel(c.date))}</h2>
       <div class="steps">${st.map(([id, l, ok]) => `<button type="button" class="${ok ? 'ok' : ''}" data-go="${id}">${ok ? ic('check') : ''}${l}</button>`).join('')}</div>
       <div class="two"><label>תאריך<input type="date" name="date" value="${esc(c.date)}"></label>
@@ -1492,14 +1516,15 @@ function openClose(rec = {}) {
       <fieldset id="cs-s"><legend>סיכום היום</legend>
         <div class="sumbar"><span><b>${fmtN(dun, 0)}</b> דונם רוססו</span><span><b>${doneF.length}</b> חלקות סומנו</span><span><b>${fmtN(hrs)}</b> שעות</span></div>
         ${sp.length ? `<div class="tags">${sp.map(s => `<span class="tag">${ic('drone')}${esc(sprayTitle(s))}</span>`).join('')}</div>` : '<div class="muted">אין יום ריסוס רשום לתאריך הזה</div>'}
-        ${rest.length || planned.length ? `<label class="chk"><input type="checkbox" id="markAll" ${markAll ? 'checked' : ''}><span>לסגור את ימי הריסוס של היום: ${rest.length ? `${rest.length} החלקות שנשארו יסומנו ✓` : ''}${rest.length && planned.length ? ' ו' : ''}${planned.length ? 'יום הריסוס יסומן כבוצע' : ''}</span></label>` : ''}
+        ${open.length ? `<div class="warnline">${ic('alert')}${open.length} חלקות עוד לא סומנו. יש לעבור עליהן לפני הסגירה.</div>` : ''}
       </fieldset>
-      <fieldset id="cs-c"><legend>מה לא הושלם</legend>
-        ${todo.length ? todo.map(f => { const x = c.carry.find(y => y.id === f.id); return `<div class="crow">
+      <fieldset id="cs-c"><legend>חלקות שלא סומנו</legend>
+        ${open.length > 1 ? `<div class="row"><span class="muted sp">${open.length} מתוך ${todo.length} עוד פתוחות</span><button type="button" class="btn sm" data-allok>כל הפתוחות הושלמו</button></div>` : ''}
+        ${todo.length ? todo.map(f => { const x = c.carry.find(y => y.id === f.id), v = x ? x.st : okIds.has(f.id) ? 'הושלם' : ''; return `<div class="crow ${v ? '' : 'bad'}">
           <div class="row"><b class="sp">${esc(f.name)}</b><span class="muted">${fmtN(f.area)} ד׳</span></div>
-          <div class="row picks">${['הושלם','חלקי','לא רוסס'].map(o => `<button type="button" class="tog sm ${(x ? x.st : 'הושלם') === o ? 'on' : ''}" data-cst="${esc(f.id)}" data-v="${o}">${o}</button>`).join('')}</div>
+          <div class="row picks">${['הושלם','חלקי','לא רוסס'].map(o => `<button type="button" class="tog sm ${v === o ? 'on' : ''}" data-cst="${esc(f.id)}" data-v="${o}">${o}</button>`).join('')}</div>
           ${x ? `<div class="row picks"><span class="muted">למה?</span>${CARRY_REASONS.map(r => `<button type="button" class="tog sm ${x.why === r ? 'on' : ''}" data-cwhy="${esc(f.id)}" data-v="${esc(r)}">${esc(r)}</button>`).join('')}</div>` : ''}</div>`; }).join('')
-          : '<div class="muted">אין חלקות פתוחות מימי הריסוס של היום</div>'}
+          : '<div class="muted">כל החלקות של היום סומנו ✓</div>'}
         ${c.carry.length ? `<label class="chk"><input type="checkbox" id="carryRem" ${c.carryRem !== false ? 'checked' : ''}>ליצור תזכורת ליום העבודה הבא להשלים את החלקות</label>` : ''}
         <label>הערות על השטח<textarea name="fieldNote" placeholder="למשל: שער נעול בכניסה הצפונית, קווי חשמל מעל בלוק 3">${esc(c.fieldNote || '')}</textarea></label>
       </fieldset>
@@ -1509,6 +1534,8 @@ function openClose(rec = {}) {
           : '<div class="muted">לא הוקצו חומרים ליום הזה</div>'}
       </fieldset>
       <fieldset id="cs-e"><legend>ציוד</legend>
+        ${drones.length ? `<div class="lbl">סוללות ששומשו</div><div class="bats">${drones.map(n => `<label>${esc(n)}<input type="number" min="0" step="1" inputmode="numeric" class="lq" data-bat="${esc(n)}" value="${esc(c.bats[n] ?? '')}" placeholder="0"></label>`).join('')}</div>
+          <div class="muted">נספר לשעות הטיסה ולטיפול של כל רחפן</div>` : ''}
         ${editEnd ? `<label>פריט בכל שורה<textarea id="endTxt" style="min-height:200px">${esc(ends.join('\n'))}</textarea></label><div class="row"><button type="button" class="btn sm pri" data-saveend>שמירת הרשימה</button><button type="button" class="btn sm" data-defend>שחזור ברירת מחדל</button></div>`
           : `<div class="checklist">${ends.map((t, i) => `<button type="button" class="ck sm ${c.ends[t] ? 'on' : ''}" data-end="${i}"><span class="box">${c.ends[t] ? '✓' : ''}</span>${esc(t)}</button>`).join('')}</div>
           <div class="row"><span class="muted sp">${endN} מתוך ${ends.length} סומנו</span><button type="button" class="btn sm" data-editend>עריכת הרשימה</button></div>`}
@@ -1535,7 +1562,7 @@ function openClose(rec = {}) {
     }
     c.left = [...box.querySelectorAll('[data-lm]')].filter(el => +el.value > 0).map(el => ({m: el.dataset.lm, q: +el.value}));
     const g = id => box.querySelector('#' + id);
-    if (g('markAll')) markAll = g('markAll').checked;
+    for (const el of box.querySelectorAll('[data-bat]')) { const n = Math.max(0, Math.round(+el.value || 0)); if (n) c.bats[el.dataset.bat] = n; else delete c.bats[el.dataset.bat]; }
     if (g('carryRem')) c.carryRem = g('carryRem').checked;
     if (g('clockOut')) clockOut = g('clockOut').checked;
   };
@@ -1546,11 +1573,12 @@ function openClose(rec = {}) {
     if (d.go) { box.querySelector('#' + d.go)?.scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
     if (d.cst) {
       grab(); const i = c.carry.findIndex(x => x.id === d.cst);
-      if (d.v === 'הושלם') { if (i >= 0) c.carry.splice(i, 1); }
+      if (d.v === 'הושלם') { if (i >= 0) c.carry.splice(i, 1); okIds.add(d.cst); }
       else if (i >= 0) c.carry[i].st = d.v;
-      else c.carry.push({id: d.cst, name: DB.get('fields', d.cst)?.name || '', st: d.v, why: ''});
+      else okIds.delete(d.cst), c.carry.push({id: d.cst, name: DB.get('fields', d.cst)?.name || '', st: d.v, why: ''});
       vib(); draw();
     }
+    else if ('allok' in d) { grab(); for (const f of dayFields(daySprays())) if (f.status !== 'בוצע' && !c.carry.some(x => x.id === f.id)) okIds.add(f.id); vib(); draw(); }
     else if (d.cwhy) { grab(); const x = c.carry.find(y => y.id === d.cwhy); if (x) x.why = x.why === d.v ? '' : d.v; draw(); }
     else if (d.end != null) { grab(); const tx = endItems()[+d.end]; c.ends[tx] = !c.ends[tx]; vib(); draw(); }
     else if ('editend' in d) { grab(); editEnd = true; draw(); }
@@ -1564,15 +1592,14 @@ function openClose(rec = {}) {
     e.preventDefault(); grab();
     if (!c.worker) return toast('בחרו מטיס');
     if (isNew && closeOf(c.worker, c.date)) return toast(`${c.worker} כבר סגר את ${fmtRel(c.date)}`);
+    const sp = daySprays(), carryIds = new Set(c.carry.map(x => x.id));
+    const left = dayFields(sp).filter(f => f.status !== 'בוצע' && !carryIds.has(f.id) && !okIds.has(f.id));
+    if (left.length) { box.querySelector('#cs-c')?.scrollIntoView({behavior: 'smooth', block: 'start'}); return toast(`${left.length} ${I18N.t('חלקות לא סומנו')}: ${left.slice(0, 4).map(f => f.name).join(', ')}${left.length > 4 ? '…' : ''}`); }
     Object.assign(c, sum); c.at ||= nowHM();
-    const sp = daySprays();
-    if (markAll) {
-      const carryIds = new Set(c.carry.map(x => x.id));
-      const fs = dayFields(sp).filter(f => f.status !== 'בוצע' && !carryIds.has(f.id));
-      for (const f of fs) DB.put('fields', {...f, status: 'בוצע', doneAt: c.date}, true);
-      for (const s of sp.filter(s => s.status === 'מתוכנן')) DB.put('sprays', {...s, status: 'בוצע'}, true);
-      c.dunam += fs.reduce((a, f) => a + (f.area || 0), 0); c.doneN += fs.length;
-    }
+    const fs = dayFields(sp).filter(f => okIds.has(f.id) && f.status !== 'בוצע');
+    for (const f of fs) DB.put('fields', {...f, status: 'בוצע', doneAt: c.date}, true);
+    for (const s of sp.filter(s => s.status === 'מתוכנן')) DB.put('sprays', {...s, status: 'בוצע'}, true);
+    c.dunam += fs.reduce((a, f) => a + (f.area || 0), 0); c.doneN += fs.length;
     for (const x of c.carry) { const f = DB.get('fields', x.id); if (f && x.st === 'חלקי' && f.status !== 'חלקי') DB.put('fields', {...f, status: 'חלקי', doneAt: ''}, true); }
     const saved = DB.put('closes', c, true);
     const autoR = DB.list('reminders').find(r => r.closeId === saved.id && r.auto);
@@ -1619,10 +1646,10 @@ VIEWS.closes = v => {
     else if ('more' in d) { UI.cMore = 1; render(); }
     else if ('csv' in d) {
       const T = I18N.t;
-      const rows = [['תאריך','שעה','מטיס','דונם','חלקות','שעות','לא הושלם','חזר למלאי','ציוד','הערות על השטח','הערות מהמגדל','הודעה למטיס הבא'].map(T),
+      const rows = [['תאריך','שעה','מטיס','דונם','חלקות','שעות','לא הושלם','חזר למלאי','ציוד','סוללות','הערות על השטח','הערות מהמגדל','הודעה למטיס הבא'].map(T),
         ...all.map(c => [c.date, c.at, c.worker, fmtN(c.dunam || 0, 1), c.doneN, fmtN(c.hours || 0), (c.carry || []).map(x => `${x.name} (${[x.st, x.why].filter(Boolean).map(T).join(', ')})`).join('; '),
           (c.left || []).map(x => `${x.m} ${x.q}`).join('; '), `${Object.values(c.ends || {}).filter(Boolean).length}/${endItems().length}`,
-          c.fieldNote, c.growerNote, c.handover])];
+          Object.entries(c.bats || {}).map(([k, n]) => `${k} ${n}`).join('; '), c.fieldNote, c.growerNote, c.handover])];
       download(`${T('סגירת יום').replace(/ /g, '-')}-${today()}.csv`, csvText(rows), 'text/csv');
     }
     else if (d.cid) openClose({...DB.get('closes', d.cid)});
@@ -1995,6 +2022,7 @@ VIEWS.home = v => {
     ...lowMat.map(m => ({c: 'o', i: 'flask', t: `מלאי נמוך: ${m.name}`, s: `נשארו ${fmtN(remaining(m))} ${m.unit}`, h: '#materials'})),
     ...late.map(t => ({c: 'r', i: 'tasks', t: t.title, s: t.due && t.due < td ? 'באיחור מ' + fmtRel(t.due) : 'דחופה', h: '#tasks'})),
     ...svc.map(e => ({c: 'o', i: 'box', t: (I18N.lang === 'en' ? 'Service: ' : 'טיפול ל') + e.name, s: fmtRel(e.nextService), h: '#equipment'})),
+    ...DB.list('equipment').filter(e => e.type === 'רחפן').map(e => ({e, f: flight(e)})).filter(x => x.f.left <= SVC_WARN).map(({e, f}) => ({c: f.left <= 0 ? 'r' : 'o', i: 'drone', t: (I18N.lang === 'en' ? 'Service: ' : 'טיפול ל') + e.name, s: f.left <= 0 ? I18N.t('עבר זמן טיפול') + ` (${fmtN(f.since, 0)} ${I18N.t('ש׳')})` : `${I18N.t('נשארו')} ${fmtN(f.left, 0)} ${I18N.t('שעות טיסה')}`, h: '#equipment'})),
     ...DB.list('requests').filter(r => r.status === 'חדשה').map(r => ({c: 'b', i: 'inbox', t: `בקשה חדשה: ${r.grower}`, s: [r.place, r.dunam && r.dunam + ' ד׳', fmtRel(r.date)].filter(Boolean).join(' · '), h: '#requests'}))];
   let wxd; try { wxd = JSON.parse(localStorage.getItem('agri.wx'))?.d; } catch {}
   const closed = closeOf(who);

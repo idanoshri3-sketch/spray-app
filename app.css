@@ -419,3 +419,13 @@ body.locked main{margin:0 auto!important;padding-bottom:24px}
 .mapcard .row{flex-wrap:wrap}
 .mapcard .row .sp{flex:1 1 100%}
 .mapcard .row .btn{flex:1}
+.crow.bad{background:color-mix(in srgb,#ef4444 10%,transparent);border-inline-start:3px solid #ef4444;padding-inline:8px;border-radius:8px}
+.warnline{display:flex;gap:6px;align-items:center;color:#dc2626;font-weight:600;margin-top:8px}
+.warnline svg{width:18px;height:18px;flex:none}
+.bats{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px}
+.bats label{font-size:13px}
+.fl{display:grid;gap:4px;margin-top:6px}
+.fl .bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.fl .bar i{display:block;height:100%;background:#22c55e}
+.fl .bar i.warn{background:#f59e0b}.fl .bar i.bad{background:#ef4444}
+.flcfg .row{gap:10px}.flcfg label{flex:1}
