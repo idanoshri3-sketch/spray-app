@@ -416,7 +416,7 @@ VIEWS.equipment = v => {
 };
 // Flight hours: batteries logged at day close × minutes per battery. Service due every N hours since lastService.
 const SVC_WARN = 10;
-const fleetCfg = () => ({min: 10, every: 100, ...DB.get('config', 'fleet')});
+const fleetCfg = () => ({min: 20, every: 100, ...DB.get('config', 'fleet')});
 const flight = e => {
   const fc = fleetCfg(), svc = e.lastService ? e.lastService + ' ' + (e.svcTime || '00:00') : '';
   let bats = 0, since = 0;
