@@ -24,15 +24,15 @@ const addDay = (s: string, n: number) => { const d = new Date(s + 'T12:00:00Z');
 type Rec = Record<string, any>;
 const T = {
   he: {title: 'העבודה של מחר', update: 'עדכון לעבודה של מחר', test: 'בדיקת התראות', ok: 'ההתראות עובדות ✓', none: 'אין לך יום ריסוס מחר',
-       fields: 'חלקות', du: 'ד׳', drones: 'רחפנים', remotes: 'שלטים', vehicle: 'רכב', air: 'סגירה אווירית', rem: 'תזכורות', more: 'ועוד',
+       fields: 'חלקות', du: 'ד׳', drones: 'רחפנים', remotes: 'שלטים', vehicle: 'רכב', air: 'סגירה אווירית', rem: 'תזכורות', hand: 'מהמטיס הקודם', more: 'ועוד',
        days: ['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'], dayW: 'יום'},
   en: {title: "Tomorrow's work", update: "Update: tomorrow's work", test: 'Notification test', ok: 'Notifications work ✓', none: 'No spray day for you tomorrow',
-       fields: 'Plots', du: 'du', drones: 'Drones', remotes: 'Remotes', vehicle: 'Vehicle', air: 'Airspace closure', rem: 'reminders', more: 'more',
+       fields: 'Plots', du: 'du', drones: 'Drones', remotes: 'Remotes', vehicle: 'Vehicle', air: 'Airspace closure', rem: 'reminders', hand: 'From the last pilot', more: 'more',
        days: ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'], dayW: ''},
 };
 
 // Message for one worker on date D. Pure function so it can be tested without a server.
-export function buildBody(worker: string, D: string, data: {sprays: Rec[], fields: Rec, airspace: Rec[], reminders: Rec[]}, lang: 'he' | 'en') {
+export function buildBody(worker: string, D: string, data: {sprays: Rec[], fields: Rec, airspace: Rec[], reminders: Rec[], closes?: Rec[]}, lang: 'he' | 'en') {
   const t = T[lang];
   const mine = data.sprays.filter(s => s.date === D && s.status !== 'בוטל' && !s.deleted && (s.workers || []).includes(worker))
     .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
@@ -52,6 +52,10 @@ export function buildBody(worker: string, D: string, data: {sprays: Rec[], field
     lines.push(`⚠ ${t.air}: ${a.title}${a.start || a.end ? ` ${a.start || ''}–${a.end || ''}` : ''}`);
   const r = data.reminders.filter(r => !r.deleted && r.status !== 'בוצעה' && r.date <= D && (!r.who || r.who === 'כולם' || r.who === worker)).length;
   if (r) lines.push(`📌 ${r} ${t.rem}`);
+  // Latest handover note from another pilot in the 4 days before D (same rule as the app's Today card).
+  const h = (data.closes || []).filter(c => !c.deleted && c.handover && c.date < D && c.date >= addDay(D, -4) && c.worker !== worker)
+    .sort((a, b) => (b.date + (b.updated_at || '')).localeCompare(a.date + (a.updated_at || '')))[0];
+  if (h) { const x = String(h.handover).replace(/\s+/g, ' ').trim(); lines.push(`💬 ${t.hand}${h.worker ? ` (${h.worker})` : ''}: ${x.length > 140 ? x.slice(0, 140) + '…' : x}`); }
   void y;
   return lines.join('\n');
 }
@@ -89,7 +93,7 @@ async function handle(req: Request) {
     }
   }
   const now = local(), D = addDay(now.date, 1);
-  const rows = await load(['sprays', 'push', 'airspace', 'reminders', 'config', 'pushlog']);
+  const rows = await load(['sprays', 'push', 'airspace', 'reminders', 'config', 'pushlog', 'closes']);
   const by = (k: string) => rows.filter(r => r.kind === k).map(r => r.data).filter(d => !d.deleted);
   const hour = +(by('config').find(c => c.id === 'push')?.hour ?? 19);
   if (!body.now && !body.test && now.hour < hour) return Response.json({skipped: 'before ' + hour, now}, {headers: cors});
@@ -100,7 +104,7 @@ async function handle(req: Request) {
     const {data} = await sb.from('items').select('data').in('id', ids.slice(i, i + 200).map(x => 'fields:' + x));
     for (const r of data || []) fields[r.data.id] = r.data;
   }
-  const data = {sprays, fields, airspace: by('airspace'), reminders: by('reminders')};
+  const data = {sprays, fields, airspace: by('airspace'), reminders: by('reminders'), closes: by('closes')};
   const log: Rec = by('pushlog').find(l => l.id === D) || {id: D, date: D, sent: {}, created_at: new Date().toISOString()};
   const subs = by('push');
   const workers = body.test ? [String(body.test)] : [...new Set(sprays.flatMap(s => s.workers || []))];
