@@ -1360,7 +1360,7 @@ VIEWS.check = v => {
     ${Auth.member?.approved ? '' : `<div class="card" style="margin-bottom:12px"><div class="lbl" style="margin-bottom:8px">מי אני (במכשיר הזה)</div>
       <div class="row picks">${workers.map(w => `<button type="button" class="tog ${w === who ? 'on' : ''}" data-me="${esc(w)}">${esc(w)}</button>`).join('')}</div>
       ${workers.length ? '' : '<div class="muted">קודם מוסיפים עובדים במסך "עובדים ושעות"</div>'}</div>`}
-    ${done ? '' : `<div class="checklist">${items.map((t, i) => `<button type="button" class="ck ${tk[i] ? 'on' : ''}" data-i="${i}"><span class="box">${tk[i] ? '✓' : ''}</span>${esc(t)}</button>`).join('')}</div>
+    ${done ? '' : `<div class="checklist">${items.map((t, i) => ({t, i})).sort((a, b) => (+tk[a.i] || 0) - (+tk[b.i] || 0) || a.i - b.i).map(({t, i}) => `<button type="button" class="ck ${tk[i] ? 'on' : ''}" data-i="${i}"><span class="box">${tk[i] ? '✓' : ''}</span>${esc(t)}</button>`).join('')}</div>
       <label class="chk" style="margin:12px 0"><input type="checkbox" id="clockIn" checked> לרשום גם כניסה לשעון נוכחות</label>
       <div class="row"><button class="btn pri" id="goBtn" ${all && who ? '' : 'disabled'} style="flex:1;min-height:56px;font-size:18px">${who ? (all ? 'יוצאים לעבודה' : `נשארו ${items.filter((_, i) => !tk[i]).length} פריטים לסמן`) : 'בחרו מי אתם'}</button></div>`}
     <div class="row" style="margin-top:12px"><a class="btn" href="#home" id="skipBtn">${done ? 'להמשיך לאפליקציה' : 'לא יוצא לשטח היום'}</a><span class="sp"></span><button class="btn sm" id="editList">עריכת רשימת הבדיקה</button></div>
@@ -1379,7 +1379,12 @@ VIEWS.check = v => {
   v.onclick = e => {
     if (remClick(e)) return;
     const mb = e.target.closest('[data-me]'); if (mb) { localStorage.setItem('agri.me', mb.dataset.me); Push.refresh(); vib(); render(); return; }
-    const b = e.target.closest('.ck'); if (b) { vib(); tk[b.dataset.i] = !tk[b.dataset.i]; render(); return; }
+    const b = e.target.closest('.ck'); if (b) {
+      vib(); const top = {}; for (const el of v.querySelectorAll('.checklist .ck')) top[el.dataset.i] = el.getBoundingClientRect().top;
+      tk[b.dataset.i] = tk[b.dataset.i] ? 0 : Date.now(); render();
+      for (const el of v.querySelectorAll('.checklist .ck')) { const d = top[el.dataset.i] - el.getBoundingClientRect().top;
+        if (d) el.animate([{transform: `translateY(${d}px)`}, {transform: 'none'}], {duration: 320, easing: 'cubic-bezier(.2,.8,.2,1)'}); }
+      return; }
     if (e.target.closest('#goBtn')) {
       DB.put('checks', {date: today(), worker: who, at: nowHM(), items: items.map((t, i) => ({t, ok: !!tk[i]}))}, true);
       if ($('#clockIn').checked && !DB.list('hours').some(h => h.worker === who && h.date === today() && !h.end)) DB.put('hours', {worker: who, date: today(), start: nowHM(), end: ''}, true);
@@ -1995,6 +2000,7 @@ VIEWS.home = v => {
   const closed = closeOf(who);
   const work = who && !closed && (onShift || doneCheck(who));
   const dayFs = todayFields(who), mapFs = dayFs, air = airOn(td);
+  const flying = who && todays.some(s => !s.workers.length || s.workers.includes(who)); // pilot of the day: messages from the last pilot go first
   const mDone = mapFs.filter(f => f.status === 'בוצע'), mTot = mapFs.reduce((a, f) => a + (f.area || 0), 0), mDun = mDone.reduce((a, f) => a + (f.area || 0), 0);
   const myTmr = who ? tomorrow.filter(s => s.workers.includes(who)) : [];
   const pushAsk = who && !work && Push.can() && !Push.on() && localStorage.getItem('agri.pushNo') !== '1';
@@ -2002,11 +2008,12 @@ VIEWS.home = v => {
   v.innerHTML = `
     <div class="hello"><div class="sp"><h2>${greet}${who ? ', ' + esc(who) : ''}</h2><div class="muted">${new Date().toLocaleDateString(I18N.loc, {weekday: 'long', day: 'numeric', month: 'long'})}</div></div></div>
     ${installBanner()}
+    ${flying ? notesCard() : ''}
     ${dayFs.length ? `<div class="card mapcard"><div id="miniMap" role="button" aria-label="פתיחת מפת היום" data-openmap></div>
       <div class="row"><div class="sp"><b>מפת היום</b><div class="muted">${mDone.length}/${mapFs.length} חלקות · ${fmtN(mDun, 0)}/${fmtN(mTot, 0)} ד׳</div></div>
       <button class="btn" data-shot>📷 צילום</button><button class="btn" data-mark>${ic('check')}סימון</button><button class="btn pri" data-openmap>${ic('map')}מפה</button></div></div>`
       : work ? `<a class="card airc" href="#map" data-week><span class="ico b">${ic('map')}</span><div class="sp"><b>אין שטחים משובצים להיום</b><div class="muted">משבצים חלקות ביום הריסוס · למפה השבועית</div></div>${ic('chev', 'chev')}</a>` : ''}
-    ${notesCard()}
+    ${flying ? '' : notesCard()}
     ${air.length ? `<a class="card airc" href="#airspace"><span class="ico r">${ic('alert')}</span><div class="sp"><b>סגירות אוויריות היום</b>${air.map(a => `<div>${esc(a.title)} <span class="muted">· ${esc(airTxt(a))}</span></div>`).join('')}</div>${ic('chev', 'chev')}</a>` : ''}
     ${wantClose ? `<a class="banner g" href="#" data-close>${ic('note')}<div style="flex:1">סגירת יום<small>מה לא הושלם, חומרים, הודעות ותזכורות למחר</small></div>${ic('chev')}</a>` : ''}
     ${needCk ? `<a class="banner" href="#check" style="margin-top:12px">${ic('clip')}<div style="flex:1">בדיקה לפני יציאה<small>${who ? `${ticked} מתוך ${ck.length} סומנו` : 'בחרו מי אתם והתחילו'}</small><div class="bar"><i style="width:${ticked / ck.length * 100}%"></i></div></div>${ic('chev')}</a>` : ''}
