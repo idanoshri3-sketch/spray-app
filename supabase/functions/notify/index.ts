@@ -60,6 +60,22 @@ export function buildBody(worker: string, D: string, data: {sprays: Rec[], field
   return lines.join('\n');
 }
 
+// Evening check of TODAY for one worker: day not closed and/or plots not done. '' when all is finished.
+const TO = {he: {title: 'היום לא הושלם', notClosed: 'עוד לא נסגר היום', open: 'חלקות לא סומנו כבוצעו'},
+            en: {title: "Today isn't finished", notClosed: 'The day is not closed yet', open: 'plots not marked done'}};
+export function buildOpen(worker: string, T0: string, data: {sprays: Rec[], fields: Rec, closes: Rec[]}, lang: 'he' | 'en') {
+  const t = TO[lang], day = data.sprays.filter(s => s.date === T0 && s.status !== 'בוטל' && !s.deleted && (s.workers || []).includes(worker));
+  if (!day.length) return '';
+  const later = data.sprays.filter(s => s.date > T0 && s.status !== 'בוטל' && !s.deleted);
+  const closed = data.closes.some(c => !c.deleted && c.worker === worker && c.date === T0);
+  const ids = [...new Set(day.flatMap(s => s.fieldIds || []))];
+  const open = ids.map(id => data.fields[id]).filter((f: Rec) => f && !f.deleted && f.status !== 'בוצע' && !later.some(s => (s.fieldIds || []).includes(f.id)));
+  const L: string[] = [];
+  if (!closed) L.push(t.notClosed);
+  if (open.length) L.push(`${open.length} ${t.open}: ${open.slice(0, 6).map((f: Rec) => f.name).join(', ')}${open.length > 6 ? '…' : ''}`);
+  return L.join('\n');
+}
+
 async function load(kinds: string[]) {
   const out: Rec[] = [];
   for (let from = 0; ; from += 1000) {
@@ -97,8 +113,8 @@ async function handle(req: Request) {
   const by = (k: string) => rows.filter(r => r.kind === k).map(r => r.data).filter(d => !d.deleted);
   const hour = +(by('config').find(c => c.id === 'push')?.hour ?? 19);
   if (!body.now && !body.test && now.hour < hour) return Response.json({skipped: 'before ' + hour, now}, {headers: cors});
-  const sprays = by('sprays').filter(s => s.date === D);
-  const ids = [...new Set(sprays.flatMap(s => s.fieldIds || []))];
+  const allSp = by('sprays'), sprays = allSp.filter(s => s.date === D), todaySp = allSp.filter(s => s.date === now.date);
+  const ids = [...new Set([...sprays, ...todaySp].flatMap(s => s.fieldIds || []))];
   const fields: Rec = {};
   for (let i = 0; i < ids.length; i += 200) {
     const {data} = await sb.from('items').select('data').in('id', ids.slice(i, i + 200).map(x => 'fields:' + x));
@@ -135,5 +151,21 @@ async function handle(req: Request) {
     }
   }
   if (!body.test) { log.updated_at = new Date().toISOString(); await put('pushlog', log); }
+  // once per evening: tell each of today's pilots if the day is not finished
+  if (!body.test && !body.now) {
+    const olog: Rec = by('pushlog').find(l => l.id === 'open-' + now.date) || {id: 'open-' + now.date, date: now.date, sent: {}, created_at: new Date().toISOString()};
+    const od = {sprays: allSp, fields, closes: by('closes')}; result.open = [];
+    for (const w of [...new Set(todaySp.flatMap(s => s.workers || []))]) {
+      if (olog.sent[w]) continue;
+      const mySubs = subs.filter(s => s.worker === w); let any = false;
+      for (const s of mySubs) {
+        const lang = s.lang === 'en' ? 'en' : 'he', text = buildOpen(w, now.date, od, lang); if (!text) continue;
+        try { await webpush.sendNotification(s.sub, JSON.stringify({title: TO[lang].title, body: text, url: APP + '#home', tag: 'open-' + now.date}), {TTL: 6 * 3600}); any = true; }
+        catch (e) { const code = (e as Rec).statusCode; if (code === 404 || code === 410) await put('push', {...s, deleted: true, updated_at: new Date().toISOString()}); }
+      }
+      if (any) { olog.sent[w] = 1; result.open.push(w); }
+    }
+    if (result.open.length) { olog.updated_at = new Date().toISOString(); await put('pushlog', olog); }
+  }
   return Response.json(result, {headers: cors});
 }

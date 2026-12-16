@@ -1,5 +1,11 @@
 // English interface. Data stays in Hebrew; only what is shown on screen is translated.
 window.I18N_EN = {
+"ימים שלא הושלמו": "Unfinished days",
+"יום העבודה לא נסגר": "Day not closed",
+"חלקות לא הושלמו": "plots not finished",
+"סגירה עבורו": "Close for them",
+"עדכון": "Update",
+"מולא ע״י": "Filled by",
 "סקירת התקדמות": "Progress overview",
 "שבוע (קובץ KML)": "Week (KML file)",
 "עוד לא הועלה קובץ KML שבועי": "No weekly KML uploaded yet",

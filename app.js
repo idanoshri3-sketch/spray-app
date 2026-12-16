@@ -1427,7 +1427,29 @@ const OLD_END = 'רחפנים נוקו ונשטפו|מיכלים, משאבות �
 const endItems = () => { const it = DB.get('config', 'endlist')?.items; return it && it.join('|') !== OLD_END ? it : DEFAULT_END; };
 const CARRY_REASONS = ['רוח','גשם','תקלה','אין גישה לשטח','בקשת מגדל','לא הספקנו','אחר'];
 const matUnit = n => DB.list('materials').find(m => m.name === n)?.unit || '';
+const movedLater = (f, d) => DB.list('sprays').some(s => s.status !== 'בוטל' && s.date > d && (s.fieldIds || []).includes(f.id));
 const closeOf = (w, d = today()) => w && DB.list('closes').find(c => c.worker === w && c.date === d);
+// Spray days in the last week that are not finished: a pilot didn't close the day, or plots of that day are still not done.
+// Today counts only from 16:00. A plot moved to a later spray day is reported under that later day.
+const unfinished = () => {
+  const td = today(), from = nextDay(td, -7), late = new Date().getHours() >= 16, out = [];
+  const sp = DB.list('sprays').filter(s => s.status !== 'בוטל' && s.date >= from && (s.date < td || s.date === td && late));
+  const all = DB.list('sprays').filter(s => s.status !== 'בוטל');
+  for (const d of [...new Set(sp.map(s => s.date))].sort().reverse()) {
+    const day = sp.filter(s => s.date === d);
+    for (const w of [...new Set(day.flatMap(s => s.workers || []))]) {
+      const mine = day.filter(s => s.workers.includes(w)), c = closeOf(w, d);
+      const open = [...new Map(mine.flatMap(sprayFields).map(f => [f.id, f])).values()]
+        .filter(f => f.status !== 'בוצע' && !all.some(s => s.date > d && (s.fieldIds || []).includes(f.id)));
+      if (!c || open.length) out.push({d, w, c, open, why: [...new Set((c?.carry || []).filter(x => open.some(f => f.id === x.id)).map(x => x.why).filter(Boolean))]});
+    }
+  }
+  return out;
+};
+const unfinCard = () => { const u = unfinished(); return u.length ? `<div class="card unfin"><b>${ic('alert')} ימים שלא הושלמו</b>${u.slice(0, 6).map(x => `<button type="button" data-cfor="${esc(x.w)}|${x.d}">
+  <span class="sp"><b>${esc(x.w)} · ${esc(fmtRel(x.d))}</b><small>${!x.c ? 'יום העבודה לא נסגר' + (x.open.length ? ` · ${x.open.length} ${I18N.t('חלקות לא סומנו')}` : '') : `${x.open.length} ${I18N.t('חלקות לא הושלמו')}${x.why.length ? ' (' + x.why.map(I18N.t).join(', ') + ')' : ''}`}</small></span>
+  <span class="btn sm">${x.c ? 'עדכון' : 'סגירה עבורו'}</span></button>`).join('')}${u.length > 6 ? `<div class="muted">ועוד ${u.length - 6}</div>` : ''}</div>` : ''; };
+const cforClick = e => { const b = e.target.closest('[data-cfor]'); if (!b) return false; const [w, d] = b.dataset.cfor.split('|'), c = closeOf(w, d); openClose(c ? {...c} : {worker: w, date: d}); return true; };
 const dueReminders = (w = me(), d = today()) => DB.list('reminders')
   .filter(r => r.status !== 'בוצעה' && r.date <= d && (!r.who || r.who === 'כולם' || !w || r.who === w))
   .sort((a, b) => a.date.localeCompare(b.date));
@@ -1448,6 +1470,7 @@ function notesCard() {
     ${rs.map(remRow).join('')}</div>`;
 }
 function remClick(e) {
+  if (cforClick(e)) return true;
   const a = e.target.closest('[data-rdone]');
   if (a) {
     const r = DB.get('reminders', a.dataset.rdone), prev = {...r}, done = r.status !== 'בוצעה';
@@ -1496,7 +1519,7 @@ function openClose(rec = {}) {
   const daySprays = () => { const all = DB.list('sprays').filter(s => s.date === c.date && s.status !== 'בוטל'); const mine = all.filter(s => s.workers.includes(c.worker)); return mine.length ? mine : all; };
   const dayFields = sp => [...new Map(sp.flatMap(sprayFields).map(f => [f.id, f])).values()];
   const draw = () => {
-    const sp = daySprays(), todo = dayFields(sp).filter(f => f.status !== 'בוצע');
+    const sp = daySprays(), todo = dayFields(sp).filter(f => f.status !== 'בוצע' && !movedLater(f, c.date));
     const doneF = DB.list('fields').filter(f => f.status === 'בוצע' && f.doneAt === c.date);
     const dun = doneF.reduce((a, f) => a + (f.area || 0), 0) || sp.filter(s => s.status === 'בוצע').reduce((a, s) => a + sprayDunam(s), 0);
     const hrs = DB.list('hours').filter(h => h.worker === c.worker && h.date === c.date).reduce((a, h) => a + hoursOf(h.end ? h : {...h, end: nowHM()}), 0);
@@ -1578,7 +1601,7 @@ function openClose(rec = {}) {
       else okIds.delete(d.cst), c.carry.push({id: d.cst, name: DB.get('fields', d.cst)?.name || '', st: d.v, why: ''});
       vib(); draw();
     }
-    else if ('allok' in d) { grab(); for (const f of dayFields(daySprays())) if (f.status !== 'בוצע' && !c.carry.some(x => x.id === f.id)) okIds.add(f.id); vib(); draw(); }
+    else if ('allok' in d) { grab(); for (const f of dayFields(daySprays())) if (f.status !== 'בוצע' && !movedLater(f, c.date) && !c.carry.some(x => x.id === f.id)) okIds.add(f.id); vib(); draw(); }
     else if (d.cwhy) { grab(); const x = c.carry.find(y => y.id === d.cwhy); if (x) x.why = x.why === d.v ? '' : d.v; draw(); }
     else if (d.end != null) { grab(); const tx = endItems()[+d.end]; c.ends[tx] = !c.ends[tx]; vib(); draw(); }
     else if ('editend' in d) { grab(); editEnd = true; draw(); }
@@ -1593,7 +1616,7 @@ function openClose(rec = {}) {
     if (!c.worker) return toast('בחרו מטיס');
     if (isNew && closeOf(c.worker, c.date)) return toast(`${c.worker} כבר סגר את ${fmtRel(c.date)}`);
     const sp = daySprays(), carryIds = new Set(c.carry.map(x => x.id));
-    const left = dayFields(sp).filter(f => f.status !== 'בוצע' && !carryIds.has(f.id) && !okIds.has(f.id));
+    const left = dayFields(sp).filter(f => f.status !== 'בוצע' && !movedLater(f, c.date) && !carryIds.has(f.id) && !okIds.has(f.id));
     if (left.length) { box.querySelector('#cs-c')?.scrollIntoView({behavior: 'smooth', block: 'start'}); return toast(`${left.length} ${I18N.t('חלקות לא סומנו')}: ${left.slice(0, 4).map(f => f.name).join(', ')}${left.length > 4 ? '…' : ''}`); }
     Object.assign(c, sum); c.at ||= nowHM();
     const fs = dayFields(sp).filter(f => okIds.has(f.id) && f.status !== 'בוצע');
@@ -1618,7 +1641,7 @@ function openClose(rec = {}) {
 
 const closeCard = c => `<div class="card click lc" data-cid="${esc(c.id)}">
   <div class="top">${chip(fmtN(c.dunam || 0, 0) + ' ד׳', 's-done')}${c.carry?.length ? chip(c.carry.length + ' לא הושלמו', 's-warn') : ''}${c.safety === 'כן' ? chip('בטיחות', 's-bad') : ''}<span class="when">${esc(fmtRel(c.date))}</span></div>
-  <h3>${esc(c.worker)}${c.at ? ` <span class="muted">${esc(c.at)}</span>` : ''}</h3>
+  <h3>${esc(c.worker)}${c.at ? ` <span class="muted">${esc(c.at)}</span>` : ''}</h3>${c.by && c.by !== c.worker ? `<div class="muted">מולא ע״י ${esc(c.by)}</div>` : ''}
   ${c.handover ? `<div class="clip">${esc(c.handover)}</div>` : ''}${c.fieldNote ? `<div class="muted clip" style="-webkit-line-clamp:1">${esc(c.fieldNote)}</div>` : ''}
   <div class="acts"><button class="btn sm" data-share="${esc(c.id)}">${ic('share')}שיתוף</button></div></div>`;
 ROUTES.closes = 'סגירת יום';
@@ -1770,7 +1793,7 @@ ROUTES.overview = 'סקירת התקדמות';
 VIEWS.overview = v => {
   const ls = DB.list('layers').sort((a, b) => b.created_at.localeCompare(a.created_at));
   const L0 = ls.find(l => l.id === UI.ovLayer) || MapV.activeLayer(), td = today();
-  if (!L0) { v.innerHTML = `<div class="head"><h2>סקירת התקדמות</h2></div><div class="empty">${ic('map')}<b>עוד לא הועלה קובץ KML שבועי</b><a class="btn pri" href="#map">למפה</a></div>`; return; }
+  if (!L0) { v.onclick = cforClick; v.innerHTML = `<div class="head"><h2>סקירת התקדמות</h2></div>${unfinCard()}<div class="empty">${ic('map')}<b>עוד לא הועלה קובץ KML שבועי</b><a class="btn pri" href="#map">למפה</a></div>`; return; }
   const sum = a => a.reduce((s, f) => s + (f.area || 0), 0), pctOf = (a, b) => b ? Math.round(a / b * 100) : 0;
   const all = DB.list('fields').filter(f => f.layer === L0.id), fs = all.filter(isPlot), ids = new Set(fs.map(f => f.id));
   const ws = L0.week || ymd(weekStart(new Date(L0.created_at))), days = [...Array(7)].map((_, i) => { const d = parseD(ws); d.setDate(d.getDate() + i); return ymd(d); });
@@ -1818,6 +1841,7 @@ VIEWS.overview = v => {
   const tile = (n, l, h, c = '') => `<a class="tile ${c}" href="${h}"><b>${n}</b><span>${l}</span></a>`;
   v.innerHTML = `<div class="head"><h2>סקירת התקדמות</h2></div>
   <div class="ov">
+  ${unfinCard()}
   <label class="ovsel">שבוע (קובץ KML)<select data-ovl>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === L0.id ? 'selected' : ''} data-raw>${esc(l.name)}</option>`).join('')}</select></label>
   <section class="card"><h3>${ic('map')} התקדמות השבוע</h3>
     <div class="big"><b>${pctOf(dn, tot)}%</b><span>${fmtN(dn, 0)} מתוך ${fmtN(tot, 0)} ד׳</span></div>${pb(dn, tot)}
@@ -1859,7 +1883,7 @@ VIEWS.overview = v => {
     ${mats.length ? `<table class="disc"><tr><th>חומר</th><th>נוצל השבוע</th><th>נשאר במלאי</th></tr>${mats.map(x => `<tr class="${x.low ? 'low' : ''}"><td data-raw>${esc(x.m.name)}</td><td>${fmtN(x.w)} ${esc(x.m.unit || '')}</td><td>${x.r == null ? '—' : fmtN(x.r) + ' ' + esc(x.m.unit || '')}${x.low ? ' ⚠' : ''}</td></tr>`).join('')}</table>` : '<div class="muted">לא הוקצו חומרים השבוע</div>'}
   </section></div>`;
   v.onchange = e => { if (e.target.matches('[data-ovl]')) { UI.ovLayer = e.target.value; UI.ovDay = null; render(); } };
-  v.onclick = e => { const b = e.target.closest('[data-ovd]'); if (b) { UI.ovDay = b.dataset.ovd === sel ? 'x' : b.dataset.ovd; render(); } };
+  v.onclick = e => { if (cforClick(e)) return; const b = e.target.closest('[data-ovd]'); if (b) { UI.ovDay = b.dataset.ovd === sel ? 'x' : b.dataset.ovd; render(); } };
 };
 ROUTES.history = 'היסטוריית הודעות';
 function messages() {
@@ -2132,7 +2156,7 @@ VIEWS.home = v => {
   v.innerHTML = `
     <div class="hello"><div class="sp"><h2>${greet}${who ? ', ' + esc(who) : ''}</h2><div class="muted">${new Date().toLocaleDateString(I18N.loc, {weekday: 'long', day: 'numeric', month: 'long'})}</div></div></div>
     ${installBanner()}
-    ${flying ? notesCard() : ''}
+    ${flying ? notesCard() : ''}${unfinCard()}
     ${dayFs.length ? `<div class="card mapcard"><div id="miniMap" role="button" aria-label="פתיחת מפת היום" data-openmap></div>
       <div class="row"><div class="sp"><b>מפת היום</b><div class="muted">${mDone.length}/${mapFs.length} חלקות · ${fmtN(mDun, 0)}/${fmtN(mTot, 0)} ד׳</div></div>
       <button class="btn" data-shot>📷 צילום</button><button class="btn" data-mark>${ic('check')}סימון</button><button class="btn pri" data-openmap>${ic('map')}מפה</button></div></div>`
