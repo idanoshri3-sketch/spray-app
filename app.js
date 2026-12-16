@@ -1765,6 +1765,102 @@ function miniMap(fs, air, marks = []) {
 }
 
 /* ================= message history: everything people wrote, newest first ================= */
+// ===== Overview: progress of the weekly KML, day by day, plus discipline, open items, equipment and materials =====
+ROUTES.overview = 'סקירת התקדמות';
+VIEWS.overview = v => {
+  const ls = DB.list('layers').sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const L0 = ls.find(l => l.id === UI.ovLayer) || MapV.activeLayer(), td = today();
+  if (!L0) { v.innerHTML = `<div class="head"><h2>סקירת התקדמות</h2></div><div class="empty">${ic('map')}<b>עוד לא הועלה קובץ KML שבועי</b><a class="btn pri" href="#map">למפה</a></div>`; return; }
+  const sum = a => a.reduce((s, f) => s + (f.area || 0), 0), pctOf = (a, b) => b ? Math.round(a / b * 100) : 0;
+  const all = DB.list('fields').filter(f => f.layer === L0.id), fs = all.filter(isPlot), ids = new Set(fs.map(f => f.id));
+  const ws = L0.week || ymd(weekStart(new Date(L0.created_at))), days = [...Array(7)].map((_, i) => { const d = parseD(ws); d.setDate(d.getDate() + i); return ymd(d); });
+  const we = days[6], inWeek = d => d >= ws && d <= we;
+  const done = fs.filter(f => f.status === 'בוצע'), part = fs.filter(f => f.status === 'חלקי'), tot = sum(fs), dn = sum(done);
+  const sprays = DB.list('sprays').filter(s => s.status !== 'בוטל' && inWeek(s.date));
+  const plotsOf = s => (s.fieldIds || []).filter(id => ids.has(id));
+  const planned = new Map(); for (const s of sprays) for (const id of plotsOf(s)) if (!planned.has(id) || s.date < planned.get(id)) planned.set(id, s.date);
+  const late = fs.filter(f => f.status !== 'בוצע' && planned.has(f.id) && planned.get(f.id) < td);
+  const unplanned = fs.filter(f => f.status !== 'בוצע' && !planned.has(f.id));
+  const closes = DB.list('closes').filter(c => inWeek(c.date));
+  // per day
+  const rows = days.map(d => {
+    const pl = fs.filter(f => planned.get(f.id) === d || sprays.some(s => s.date === d && plotsOf(s).includes(f.id)));
+    const dd = fs.filter(f => f.status === 'בוצע' && f.doneAt === d);
+    const crew = [...new Set(sprays.filter(s => s.date === d).flatMap(s => s.workers || []))];
+    return {d, pl, dd, crew, cl: closes.filter(c => c.date === d)};
+  });
+  const maxD = Math.max(1, ...rows.map(r => Math.max(sum(r.pl), sum(r.dd))));
+  const sel = UI.ovDay === 'x' ? null : UI.ovDay && inWeek(UI.ovDay) ? UI.ovDay : inWeek(td) ? td : null, R = rows.find(r => r.d === sel);
+  // per big area (outline): plots whose centre is inside it
+  const info = Shapes.layer(L0.id).info, outs = all.filter(f => Shapes.role(f) === 'outline' && info[f.id]?.rs.length);
+  const ctr = f => { const b = info[f.id]?.box; return b && [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]; };
+  const inA = new Set(), areas = outs.map(o => { const p = fs.filter(f => { const c = ctr(f); return c && o.id !== f.id && info[o.id].rs.some(r => Shapes.inside(c, r)); }); p.forEach(f => inA.add(f.id)); return {n: areaName(o), p}; })
+    .filter(a => a.p.length).sort((a, b) => a.n.localeCompare(b.n, 'he', {numeric: true}));
+  const rest = fs.filter(f => !inA.has(f.id)); if (areas.length && rest.length) areas.push({n: 'מחוץ לאזורים', p: rest});
+  // why not done
+  const why = {}, notes = [];
+  for (const c of closes) for (const x of c.carry || []) { const f = DB.get('fields', x.id); if (!f || f.status === 'בוצע' || !ids.has(f.id)) continue; why[x.why || 'לא צוין'] = (why[x.why || 'לא צוין'] || 0) + 1; notes.push({f, x, c}); }
+  // discipline: each assigned pilot on each spray day so far
+  const disc = rows.filter(r => r.d <= td && r.crew.length).flatMap(r => r.crew.map(w => { const c = closeOf(w, r.d); return {d: r.d, w, ck: !!doneCheck(w, r.d), cl: !!c, bt: !!c && Object.values(c.bats || {}).some(n => +n), open: r.d === td}; }));
+  const dOk = k => `${disc.filter(x => x[k]).length}/${disc.filter(x => k === 'ck' || !x.open || x.cl).length}`;
+  // open items
+  const faults = openFaults(), reqs = DB.list('requests').filter(r => r.status === 'חדשה');
+  const tasks = DB.list('tasks').filter(t => !['הושלמה','בוטלה'].includes(t.status) && (t.priority === 'דחופה' || (t.due && t.due < td)));
+  const rems = DB.list('reminders').filter(r => r.status !== 'בוצעה' && r.date <= td);
+  // equipment and materials
+  const drones = DB.list('equipment').filter(e => e.type === 'רחפן').map(e => ({e, f: flight(e)})).sort((a, b) => a.f.left - b.f.left);
+  const notOk = DB.list('equipment').filter(e => ['דורש טיפול','בתיקון','לא תקין'].includes(e.status));
+  const matW = {}; for (const s of sprays) for (const x of s.mats || []) if (x.m && +x.q) matW[x.m] = (matW[x.m] || 0) + +x.q;
+  for (const c of closes) for (const x of c.left || []) if (matW[x.m] != null) matW[x.m] -= +x.q || 0;
+  const mats = DB.list('materials').map(m => ({m, w: matW[m.name] || 0, r: remaining(m), low: remaining(m) != null && m.minStock !== '' && m.minStock != null && remaining(m) < +m.minStock})).filter(x => x.w || x.low);
+  const pb = (a, b, cls = '') => `<div class="pb ${cls}"><i style="width:${Math.min(100, pctOf(a, b))}%"></i></div>`;
+  const yn = (ok, open) => ok ? '<b class="ok">✓</b>' : open ? '<span class="muted">…</span>' : '<b class="no">✗</b>';
+  const tile = (n, l, h, c = '') => `<a class="tile ${c}" href="${h}"><b>${n}</b><span>${l}</span></a>`;
+  v.innerHTML = `<div class="head"><h2>סקירת התקדמות</h2></div>
+  <div class="ov">
+  <label class="ovsel">שבוע (קובץ KML)<select data-ovl>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === L0.id ? 'selected' : ''} data-raw>${esc(l.name)}</option>`).join('')}</select></label>
+  <section class="card"><h3>${ic('map')} התקדמות השבוע</h3>
+    <div class="big"><b>${pctOf(dn, tot)}%</b><span>${fmtN(dn, 0)} מתוך ${fmtN(tot, 0)} ד׳</span></div>${pb(dn, tot)}
+    <div class="sumbar"><span><b>${done.length}</b> בוצעו</span><span><b>${part.length}</b> חלקי</span><span><b>${fs.length - done.length - part.length}</b> ממתינות</span><span><b>${fs.length}</b> חלקות</span></div>
+    ${late.length ? `<div class="warnline">${ic('alert')}${late.length} חלקות באיחור (${fmtN(sum(late), 0)} ד׳): תוכננו לפני היום ולא בוצעו</div><div class="muted" data-raw>${late.slice(0, 12).map(f => esc(f.name)).join(' · ')}${late.length > 12 ? ' …' : ''}</div>` : ''}
+    ${unplanned.length ? `<div class="muted">${unplanned.length} חלקות (${fmtN(sum(unplanned), 0)} ד׳) עוד לא שובצו ליום ריסוס</div>` : ''}
+  </section>
+  <section class="card"><h3>${ic('cal')} יום אחרי יום</h3><div class="muted">אפור: מתוכנן · ירוק: בוצע. לחיצה על יום מציגה פירוט</div>
+    <div class="days">${rows.map(r => `<button type="button" class="dayr ${r.d === sel ? 'on' : ''} ${r.d === td ? 'td' : ''}" data-ovd="${r.d}">
+      <span class="dn">${I18N.lang === "en" ? parseD(r.d).toLocaleDateString("en", {weekday: "short"}) : DAYS[parseD(r.d).getDay()]} <small>${parseD(r.d).getDate()}.${parseD(r.d).getMonth() + 1}</small></span>
+      <span class="db"><i class="pl" style="width:${sum(r.pl) / maxD * 100}%"></i><i class="dd" style="width:${sum(r.dd) / maxD * 100}%"></i></span>
+      <span class="dv">${r.pl.length || r.dd.length ? `${fmtN(sum(r.dd), 0)}/${fmtN(sum(r.pl), 0)}` : '—'}</span></button>`).join('')}</div>
+    ${R ? `<div class="dayx"><b>${I18N.lang === "en" ? parseD(R.d).toLocaleDateString("en", {weekday: "long"}) : DAYS[parseD(R.d).getDay()]} ${fmtD(R.d)}</b>
+      <div class="sumbar"><span><b>${R.dd.length}</b> חלקות בוצעו</span><span><b>${fmtN(sum(R.dd), 0)}</b> ד׳</span><span><b>${R.pl.length}</b> תוכננו</span></div>
+      ${R.crew.length ? `<div class="muted">מטיסים: <span data-raw>${R.crew.map(esc).join(', ')}</span></div>` : ''}
+      ${R.cl.map(c => `<div class="clx"><b data-raw>${esc(c.worker)}</b> · ${fmtN(c.dunam || 0, 0)} ד׳ · ${fmtN(c.hours || 0)} ש׳${Object.values(c.bats || {}).some(n => +n) ? ' · ' + Object.values(c.bats).reduce((a, n) => a + (+n || 0), 0) + ' סוללות' : ''}${c.carry?.length ? ` · <span class="no">${c.carry.length} לא הושלמו</span>` : ''}${c.handover ? `<div class="muted" data-raw>💬 ${esc(c.handover)}</div>` : ''}</div>`).join('')}
+      ${R.d <= td && R.crew.some(w => !closeOf(w, R.d)) ? `<div class="muted">עוד לא סגרו: <span data-raw>${R.crew.filter(w => !closeOf(w, R.d)).map(esc).join(', ')}</span></div>` : ''}
+      ${R.dd.length ? `<div class="muted" data-raw>✓ ${R.dd.map(f => esc(f.name)).join(' · ')}</div>` : ''}</div>` : ''}
+  </section>
+  ${areas.length ? `<section class="card"><h3>${ic('pin')} לפי אזור</h3>${areas.map(a => { const t = sum(a.p), d = sum(a.p.filter(f => f.status === 'בוצע')); return `<div class="arow"><span class="an" data-raw>${esc(a.n)}</span>${pb(d, t, pctOf(d, t) === 100 ? 'full' : '')}<span class="av">${pctOf(d, t)}% <small>${fmtN(d, 0)}/${fmtN(t, 0)}</small></span></div>`; }).join('')}</section>` : ''}
+  ${notes.length || part.length ? `<section class="card"><h3>${ic('alert')} מה לא הושלם ולמה</h3>
+    ${Object.keys(why).length ? `<div class="tags">${Object.entries(why).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="tag">${esc(k)} · ${n}</span>`).join('')}</div>` : ''}
+    ${notes.slice(0, 15).map(({f, x, c}) => `<div class="nrow"><b data-raw>${esc(f.name)}</b> <span class="muted">${esc(x.st)}${x.why ? ' · ' + esc(x.why) : ''} · ${esc(fmtRel(c.date))} · <span data-raw>${esc(c.worker)}</span></span></div>`).join('')}
+    ${part.filter(f => !notes.some(n => n.f.id === f.id)).map(f => `<div class="nrow"><b data-raw>${esc(f.name)}</b> <span class="muted">חלקי</span></div>`).join('')}</section>` : ''}
+  <section class="card"><h3>${ic('check')} משמעת עבודה</h3>
+    ${disc.length ? `<div class="sumbar"><span><b>${dOk('ck')}</b> בדיקות בוקר</span><span><b>${dOk('cl')}</b> סגירות יום</span><span><b>${dOk('bt')}</b> סוללות נרשמו</span></div>
+      <table class="disc"><tr><th>יום</th><th>מטיס</th><th>בדיקה</th><th>סגירה</th><th>סוללות</th></tr>${disc.slice().reverse().map(x => `<tr><td>${esc(fmtRel(x.d))}</td><td data-raw>${esc(x.w)}</td><td>${yn(x.ck)}</td><td>${yn(x.cl, x.open)}</td><td>${yn(x.bt, x.open && !x.cl)}</td></tr>`).join('')}</table>`
+      : '<div class="muted">אין עדיין ימי ריסוס עם מטיסים משובצים בשבוע הזה</div>'}
+  </section>
+  <section class="card"><h3>${ic('inbox')} פתוחים</h3><div class="tiles">
+    ${tile(faults.length, 'תקלות פתוחות', '#faults', faults.length ? 'r' : '')}${tile(reqs.length, 'בקשות חדשות', '#requests', reqs.length ? 'b' : '')}${tile(tasks.length, 'משימות דחופות / באיחור', '#tasks', tasks.length ? 'r' : '')}${tile(rems.length, 'תזכורות פתוחות', '#home', rems.length ? 'o' : '')}</div>
+    ${faults.slice(0, 5).map(f => `<div class="nrow">${ic('wrench')}<b data-raw>${esc(f.item || f.type)}</b> <span class="muted" data-raw>${esc(f.desc || '')}</span></div>`).join('')}
+  </section>
+  <section class="card"><h3>${ic('drone')} ציוד</h3>
+    ${drones.map(({e, f}) => `<div class="arow"><span class="an" data-raw>${esc(e.name)}</span>${pb(f.since, f.every, f.left <= 0 ? 'bad' : f.left <= SVC_WARN ? 'warn' : '')}<span class="av">${f.left <= 0 ? '<span class="no">עבר זמן טיפול</span>' : `${fmtN(f.left, 0)} ש׳ לטיפול`}</span></div>`).join('') || '<div class="muted">אין רחפנים ברשימת הציוד</div>'}
+    ${notOk.length ? `<div class="tags">${notOk.map(e => `<span class="tag" data-raw>${esc(e.name)}</span>${chip(e.status)}`).join(' ')}</div>` : ''}
+  </section>
+  <section class="card"><h3>${ic('flask')} חומרים השבוע</h3>
+    ${mats.length ? `<table class="disc"><tr><th>חומר</th><th>נוצל השבוע</th><th>נשאר במלאי</th></tr>${mats.map(x => `<tr class="${x.low ? 'low' : ''}"><td data-raw>${esc(x.m.name)}</td><td>${fmtN(x.w)} ${esc(x.m.unit || '')}</td><td>${x.r == null ? '—' : fmtN(x.r) + ' ' + esc(x.m.unit || '')}${x.low ? ' ⚠' : ''}</td></tr>`).join('')}</table>` : '<div class="muted">לא הוקצו חומרים השבוע</div>'}
+  </section></div>`;
+  v.onchange = e => { if (e.target.matches('[data-ovl]')) { UI.ovLayer = e.target.value; UI.ovDay = null; render(); } };
+  v.onclick = e => { const b = e.target.closest('[data-ovd]'); if (b) { UI.ovDay = b.dataset.ovd === sel ? 'x' : b.dataset.ovd; render(); } };
+};
 ROUTES.history = 'היסטוריית הודעות';
 function messages() {
   const T = I18N.t, out = [], add = (type, by, at, text, sub, open) => { if (text && String(text).trim()) out.push({type, by: by || '', at: at || '', text: String(text).trim(), sub: sub || '', open}); };
